@@ -2825,7 +2825,7 @@ function renderMathText(text) {
         if (!window.mammoth) { reject(new Error('mammoth 未加载')); return; }
         var fr = new FileReader();
         fr.onload = function () {
-          window.mammoth.extractRawText({ arrayBuffer: fr.result }).then(function (r) { resolve(String(r.value || '').trim()); }).catch(reject);
+          window.mammoth.extractRawText({ arrayBuffer: fr.result }).then(function (r) { resolve({ text: String(r.value || '').trim(), pages: [], pageTexts: [] }); }).catch(reject);
         };
         fr.onerror = function () { reject(new Error('读取文件失败')); };
         fr.readAsArrayBuffer(file);
@@ -2837,18 +2837,30 @@ function renderMathText(text) {
         var fr2 = new FileReader();
         fr2.onload = function () {
           window.pdfjsLib.getDocument({ data: fr2.result }).promise.then(function (pdf) {
-            var texts = [];
+            var texts = [], pages = [];
             var p = Promise.resolve();
             for (var i = 1; i <= pdf.numPages; i++) {
               (function (pageNo) {
                 p = p.then(function () { return pdf.getPage(pageNo); }).then(function (page) {
-                  return page.getTextContent();
-                }).then(function (tc) {
-                  texts.push(pdfPageItemsToText(tc.items));
+                  return page.getTextContent().then(function (tc) { texts.push(pdfPageItemsToText(tc.items)); return page; });
+                }).then(function (page) {
+                  return new Promise(function (res2) {
+                    try {
+                      var viewport = page.getViewport({ scale: 1.35 });
+                      var canvas = document.createElement('canvas');
+                      canvas.width = Math.max(1, Math.round(viewport.width));
+                      canvas.height = Math.max(1, Math.round(viewport.height));
+                      var ctx = canvas.getContext('2d');
+                      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                      page.render({ canvasContext: ctx, viewport: viewport }).promise.then(function () {
+                        canvas.toBlob(function (blob) { pages.push(blob || null); res2(); }, 'image/jpeg', 0.85);
+                      }).catch(function () { pages.push(null); res2(); });
+                    } catch (e) { pages.push(null); res2(); }
+                  });
                 });
               })(i);
             }
-            return p.then(function () { resolve(texts.join('\n').trim()); });
+            return p.then(function () { resolve({ text: texts.join('\n').trim(), pages: pages, pageTexts: texts }); });
           }).catch(reject);
         };
         fr2.onerror = function () { reject(new Error('读取文件失败')); };
@@ -2883,13 +2895,52 @@ function renderMathText(text) {
     return [t];
   }
 
+  function attachDocPageImages(created, pageBlobs, qpages) {
+    var pageIds = {};
+    var chain = Promise.resolve();
+    created.forEach(function (it, i) {
+      var pi = qpages[i];
+      if (pi < 0 || !pageBlobs[pi]) return;
+      chain = chain.then(function () {
+        if (!pageIds[pi]) {
+          var pid = uid();
+          return DataStore.put('images', { id: pid, blob: pageBlobs[pi], type: 'image/jpeg', name: '' }).then(function () { pageIds[pi] = pid; });
+        }
+      }).then(function () {
+        return Cloud.detectFigure(it.id, pageIds[pi], it.question || '').then(function (res2) {
+          if (res2 && res2.found && res2.box && res2.box.w >= 0.02 && res2.box.h >= 0.02) {
+            return cropImageId(pageIds[pi], res2.box).then(function (nid) {
+              if (!nid) return null;
+              it.imageIds = [nid];
+              it.prevImageIds = [pageIds[pi]];
+              it.updatedAt = new Date().toISOString();
+              return DataStore.put('items', it);
+            });
+          }
+          return null;
+        }).catch(function () { return null; });
+      });
+    });
+    return chain;
+  }
+
   function handleDocUpload(file) {
     toast('正在读取文档…', 'ok');
-    docFileToText(file).then(function (text) {
+    docFileToText(file).then(function (res) {
+      var text = (res && res.text) || '';
+      var pageBlobs = (res && res.pages) || [];
+      var pageTexts = (res && res.pageTexts) || [];
       if (!text || text.length < 20) throw new Error('文档里没读到文字（扫描版 PDF 请用图片上传）');
       var qs = splitDocQuestions(text);
       if (!qs.length) throw new Error('没识别到题目');
       if (!confirm('从文档识别到 ' + qs.length + ' 道题，全部导入？')) return;
+      var norm = function (x) { return String(x).replace(/\s+/g, ' ').trim(); };
+      var normPages = pageTexts.map(norm);
+      var qpages = qs.map(function (q) {
+        var probe = norm(q).slice(0, 60);
+        for (var k = 0; k < normPages.length; k++) if (normPages[k].indexOf(probe) >= 0) return k;
+        return -1;
+      });
       var base = defaultItem();
       var created = [];
       var seq = Promise.resolve();
@@ -2902,7 +2953,10 @@ function renderMathText(text) {
         hideModal('modal-editor');
         state.editing = null;
         renderCurrent();
-        toast('已导入 ' + created.length + ' 道题，正在自动分类…', 'ok');
+        toast('已导入 ' + created.length + ' 道题，正在识别图形…', 'ok');
+        if (!pageBlobs.length) return null;
+        return attachDocPageImages(created, pageBlobs, qpages).then(function () { return bootData(); }).catch(function () { return null; }).then(function () { renderCurrent(); });
+      }).then(function () {
         setTimeout(function () { autoClassifyQueue(created.map(function (it) { return it.id; })); }, 500);
       });
     }).catch(function (e) { toast('文档导入失败：' + (e && e.message ? e.message : e), 'err'); });
