@@ -349,12 +349,15 @@
 
 function renderMathText(text) {
     var text0 = String(text == null ? '' : text).replace(/\r\n/g, '\n');
+    var __curDollar = false;
+    if (/\$(?=\s*\d)/.test(text0)) { text0 = text0.replace(/\$(?=\s*\d)/g, '\u0001'); __curDollar = true; }
     if (text0.indexOf('\n') >= 0 && /(^|\n)\s*\|.*\|\s*(\n|$)/.test(text0)) return renderTextWithTables(text0);
     var hasKatex = !!(typeof window !== 'undefined' && window.katex && typeof window.katex.renderToString === 'function');
 
     // 没有 $ 定界符（旧数据）：整段用自研渲染器（能同时处理中文和裸 LaTeX）
     if (text0.indexOf('$') < 0) {
-      return '<span class="math-inline">' + latexToHTML(esc(text0)) + '</span>';
+      var __r0 = '<span class="math-inline">' + latexToHTML(esc(text0)) + '</span>';
+      return __curDollar ? __r0.split('\u0001').join('$') : __r0;
     }
 
     var out = '';
@@ -378,6 +381,7 @@ function renderMathText(text) {
       }
       i = close + (display ? 2 : 1);
     }
+    if (__curDollar) out = out.split('\u0001').join('$');
     return out;
   }
 
