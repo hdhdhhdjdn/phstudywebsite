@@ -304,6 +304,10 @@
           <label class="btn tiny">+ 选择图片<input type="file" id="e-file" accept="image/*" multiple hidden></label>
           <span class="hint">也可以直接 Ctrl+V 粘贴截图</span>
         </div>
+        <div class="doc-upload-row">
+          <label class="btn tiny">📄 上传 Word / PDF（多题）<input type="file" id="e-doc-file" accept=".docx,.pdf" hidden></label>
+          <span class="hint">多题只支持 .docx / .pdf</span>
+        </div>
       </div>
       <div class="field-head" style="margin:6px 0 10px">
         <button type="button" class="btn tiny" data-action="toggle-answer-fields" id="e-answer-toggle">▸ 已有答案？展开填写（可留空）</button>
@@ -438,6 +442,8 @@
 <script src="js/seed.js"></script>
 <link rel="preload" as="script" href="js/mathlive.min.js">
   <script src="js/mathlive.min.js"></script>
+  <script src="js/mammoth.browser.min.js"></script>
+  <script src="js/pdf.min.js"></script>
   <script src="js/app.js"></script>
 <!-- 答题区弹窗 -->
 <div id="phys-answer-modal" class="pmodal hidden">

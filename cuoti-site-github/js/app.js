@@ -2736,6 +2736,102 @@ function renderMathText(text) {
     return t.id;
   }
 
+  function docFileToText(file) {
+    return new Promise(function (resolve, reject) {
+      var name = String(file.name || '').toLowerCase();
+      if (/\.docx$/.test(name)) {
+        if (!window.mammoth) { reject(new Error('mammoth 未加载')); return; }
+        var fr = new FileReader();
+        fr.onload = function () {
+          window.mammoth.extractRawText({ arrayBuffer: fr.result }).then(function (r) { resolve(String(r.value || '').trim()); }).catch(reject);
+        };
+        fr.onerror = function () { reject(new Error('读取文件失败')); };
+        fr.readAsArrayBuffer(file);
+        return;
+      }
+      if (/\.pdf$/.test(name)) {
+        if (!window.pdfjsLib) { reject(new Error('pdf.js 未加载')); return; }
+        try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'js/pdf.worker.min.js'; } catch (e) {}
+        var fr2 = new FileReader();
+        fr2.onload = function () {
+          window.pdfjsLib.getDocument({ data: fr2.result }).promise.then(function (pdf) {
+            var texts = [];
+            var p = Promise.resolve();
+            for (var i = 1; i <= pdf.numPages; i++) {
+              (function (pageNo) {
+                p = p.then(function () { return pdf.getPage(pageNo); }).then(function (page) {
+                  return page.getTextContent();
+                }).then(function (tc) {
+                  var lines = {};
+                  (tc.items || []).forEach(function (it) {
+                    if (!it.str) return;
+                    var y = Math.round(it.transform[5]);
+                    (lines[y] = lines[y] || []).push(it.str);
+                  });
+                  var keys = Object.keys(lines).map(Number).sort(function (a, b2) { return b2 - a; });
+                  texts.push(keys.map(function (k) { return lines[k].join(' '); }).join('\n'));
+                });
+              })(i);
+            }
+            return p.then(function () { resolve(texts.join('\n').trim()); });
+          }).catch(reject);
+        };
+        fr2.onerror = function () { reject(new Error('读取文件失败')); };
+        fr2.readAsArrayBuffer(file);
+        return;
+      }
+      reject(new Error('多题只支持 .docx 或 .pdf 文件'));
+    });
+  }
+
+  function splitDocQuestions(text) {
+    var t = String(text || '').replace(/\r/g, '').replace(/\u00a0/g, ' ').trim();
+    if (!t) return [];
+    var lines = t.split('\n');
+    var marks = [];
+    lines.forEach(function (ln, i) {
+      if (/^\s*\d{1,2}\s*[.)]\s+\S/.test(ln)) { marks.push(i); return; }
+      if (/^\s*(?:question|exercise)\s+\d+/i.test(ln)) { marks.push(i); return; }
+    });
+    if (marks.length < 2) return [t];
+    var nums = marks.map(function (i) { return parseInt(lines[i].trim(), 10); });
+    var inc = 0;
+    for (var k = 1; k < nums.length; k++) if (nums[k] === nums[k - 1] + 1) inc++;
+    if (inc < nums.length - 2) return [t];
+    var pre = lines.slice(0, marks[0]).join('\n').trim();
+    var parts = marks.map(function (start, k2) {
+      var end = (k2 + 1 < marks.length) ? marks[k2 + 1] : lines.length;
+      return lines.slice(start, end).join('\n').trim();
+    }).filter(Boolean);
+    if (pre && pre.length <= 120) return parts.map(function (p) { return p; });
+    return parts;
+  }
+
+  function handleDocUpload(file) {
+    toast('正在读取文档…', 'ok');
+    docFileToText(file).then(function (text) {
+      if (!text || text.length < 20) throw new Error('文档里没读到文字（扫描版 PDF 请用图片上传）');
+      var qs = splitDocQuestions(text);
+      if (!qs.length) throw new Error('没识别到题目');
+      if (!confirm('从文档识别到 ' + qs.length + ' 道题，全部导入？')) return;
+      var base = defaultItem();
+      var created = [];
+      var seq = Promise.resolve();
+      qs.forEach(function (qtext) {
+        var it = Object.assign({}, base, { id: uid(), question: qtext, imageIds: [], topics: [], causes: [], markScheme: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+        created.push(it);
+        seq = seq.then(function () { return DataStore.put('items', it); });
+      });
+      return seq.then(function () { return bootData(); }).then(function () {
+        hideModal('modal-editor');
+        state.editing = null;
+        renderCurrent();
+        toast('已导入 ' + created.length + ' 道题，正在自动分类…', 'ok');
+        created.forEach(function (it, i) { setTimeout(function () { autoClassifyItem(it.id); }, 800 + i * 1500); });
+      });
+    }).catch(function (e) { toast('文档导入失败：' + (e && e.message ? e.message : e), 'err'); });
+  }
+
   function saveItem() {
     var ed = state.editing;
     if (!ed) return;
@@ -5348,6 +5444,7 @@ function renderMathText(text) {
     document.addEventListener('change', function (e) {
       var t = e.target;
       if (!t || !t.classList) return;
+      if (t.id === 'e-doc-file') { var __df = t.files[0]; t.value = ''; if (__df) handleDocUpload(__df); return; }
       if (t.classList.contains('part-file')) {
         addPartImages(t.getAttribute('data-id'), t.getAttribute('data-part'), t.files);
         t.value = '';
