@@ -13,7 +13,7 @@ html = html.replace('<link rel="stylesheet" href="css/style.css">', '<style>\n' 
 html = html.replace('<link rel="stylesheet" href="css/katex.min.css">', '');
 html = html.replace('<script src="js/katex.min.js"></script>', '');
 
-const files = ['js/zip.js', 'js/db.js', 'js/api.js', 'js/seed.js', 'js/app.js'];
+const files = ['js/zip.js', 'js/db.js', 'js/api.js', 'js/seed.js', 'js/mathlive.min.js', 'js/app.js'];
 const js = files.map(function (f) {
   return '/* ==================== ' + f + ' ==================== */\n' +
     fs.readFileSync(path.join(root, f), 'utf8');

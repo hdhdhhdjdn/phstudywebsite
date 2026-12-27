@@ -101,6 +101,22 @@ async function writeDBToBlob(db) {
   cachedAt = Date.now();
 }
 
+// ---------------- 设备封禁 ----------------
+function bannedDeviceList(db) {
+  if (!Array.isArray(db.config.bannedDevices)) db.config.bannedDevices = [];
+  return db.config.bannedDevices;
+}
+function isDeviceBanned(db, deviceId) {
+  if (!deviceId) return false;
+  return bannedDeviceList(db).some(function (d) { return d && d.id === deviceId; });
+}
+function rememberUserDevice(db, user, deviceId) {
+  if (!deviceId) return;
+  user.deviceIds = user.deviceIds || [];
+  if (user.deviceIds.indexOf(deviceId) < 0) user.deviceIds.push(deviceId);
+  user.lastDeviceId = deviceId;
+}
+
 // ---------------- Redis 逐条存储（直接走 Upstash REST） ----------------
 const R_COLLS = ['users', 'items', 'topics', 'inbox', 'submissions', 'progress'];
 function rHash(name) { return 'cuoti:coll:' + name; }
@@ -377,7 +393,16 @@ function genId(prefix) {
 function nowISO() { return new Date().toISOString(); }
 
 function publicUser(u) {
-  return { id: u.id, username: u.username, displayName: u.displayName, role: u.role, createdAt: u.createdAt };
+  return {
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    role: u.role,
+    createdAt: u.createdAt,
+    disabled: !!u.disabled,
+    deviceCount: (u.deviceIds || []).length,
+    lastDevice: u.lastDeviceId ? (String(u.lastDeviceId).slice(0, 12) + '…') : ''
+  };
 }
 function currentUser(db, req) {
   const token = parseCookies(req.headers.cookie).sid;
@@ -690,7 +715,6 @@ function splitQuestionsByNumber(text) {
   const marks = [];
   lines.forEach(function (ln, i) {
     if (/^\s*\d{1,2}\s*[.)]\s+\S/.test(ln)) { marks.push(i); return; }
-    if (/^\s*\d{1,2}\s*\/\s*\d{1,2}\s*$/.test(ln)) { marks.push(i); return; }
     if (/^\s*exercise\s+\d+/i.test(ln)) { marks.push(i); return; }
   });
   if (marks.length < 2) return [t.trim()];
@@ -797,6 +821,19 @@ module.exports = async function handler(req, res) {
   try {
     const db = normalizeDB(await readDB());
     const user = currentUser(db, req);
+    // 记录设备指纹（机器码）
+    if (user) {
+      var __dev = String(req.headers['x-device-id'] || '').slice(0, 80);
+      if (__dev) {
+        user.deviceIds = user.deviceIds || [];
+        if (user.deviceIds.indexOf(__dev) < 0 || user.lastDeviceId !== __dev) {
+          if (user.deviceIds.indexOf(__dev) < 0) user.deviceIds.push(__dev);
+          user.lastDeviceId = __dev;
+          try { await writeDB(db); } catch (e) {}
+        }
+      }
+    }
+
     const method = req.method;
 
     // health
@@ -825,6 +862,9 @@ module.exports = async function handler(req, res) {
       if (REGISTER_CODE && String(body.code || '').trim() !== REGISTER_CODE) {
         return sendJSON(res, 403, { error: '邀请码不正确（请向管理员索要）' });
       }
+      if (isDeviceBanned(db, body.deviceId)) {
+        return sendJSON(res, 403, { error: '此设备已被封禁，无法注册' });
+      }
       if (db.users.some(function (u) { return u.username === username; })) return sendJSON(res, 409, { error: '用户名已被占用' });
 
       const salt = crypto.randomBytes(16).toString('hex');
@@ -838,7 +878,9 @@ module.exports = async function handler(req, res) {
         disabled: false,
         createdAt: nowISO()
       };
+      rememberUserDevice(db, u, body.deviceId);
       db.users.push(u);
+      rememberUserDevice(db, user, body.deviceId);
       const token = crypto.randomBytes(24).toString('hex');
       db.sessions[token] = { userId: u.id, createdAt: nowISO() };
       await writeDB(db);
@@ -851,8 +893,12 @@ module.exports = async function handler(req, res) {
       const body = await readJSON(req);
       const username = String(body.username || '').trim().toLowerCase();
       const password = String(body.password || '');
+      if (isDeviceBanned(db, body.deviceId)) {
+        return sendJSON(res, 403, { error: '此设备已被封禁，无法登录' });
+      }
       const u = db.users.filter(function (x) { return x.username === username; })[0];
-      if (!u || u.disabled) return sendJSON(res, 401, { error: '用户名或密码错误' });
+      if (!u) return sendJSON(res, 401, { error: '用户名或密码错误' });
+      if (u.disabled) return sendJSON(res, 403, { error: '账号已被停用（封号）' });
       if (hashPassword(password, u.salt) !== u.hash) return sendJSON(res, 401, { error: '用户名或密码错误' });
       const token = crypto.randomBytes(24).toString('hex');
       db.sessions[token] = { userId: u.id, createdAt: nowISO() };
@@ -1236,8 +1282,31 @@ module.exports = async function handler(req, res) {
       const idx = db.users.findIndex(function (u) { return u.id === userMatch[1]; });
       if (idx < 0) return sendJSON(res, 404, { error: '用户不存在' });
       const body = await readJSON(req);
+      if (db.users[idx].id === user.id && body.ban === true) return sendJSON(res, 400, { error: '不能封禁自己' });
+      const admins = db.users.filter(function (u) { return u.role === 'admin' && !u.disabled; });
+      if (body.ban === true && db.users[idx].role === 'admin' && admins.length <= 1) {
+        return sendJSON(res, 400, { error: '不能封禁唯一的管理员' });
+      }
+      if (body.role === 'student' && db.users[idx].role === 'admin' && admins.length <= 1) {
+        return sendJSON(res, 400, { error: '不能取消唯一管理员的权限' });
+      }
       if (body.role === 'admin' || body.role === 'student') db.users[idx].role = body.role;
       if (typeof body.disabled === 'boolean') db.users[idx].disabled = body.disabled;
+      var __banCount = 0;
+      if (body.ban === true) {
+        db.users[idx].disabled = true;
+        var ids = db.users[idx].deviceIds || [];
+        if (db.users[idx].lastDeviceId && ids.indexOf(db.users[idx].lastDeviceId) < 0) ids = ids.concat([db.users[idx].lastDeviceId]);
+        ids.forEach(function (dev) {
+          if (!dev) return;
+          var list = bannedDeviceList(db);
+          if (!list.some(function (x) { return x.id === dev; })) {
+            list.push({ id: dev, username: db.users[idx].username, at: new Date().toISOString() });
+            __banCount++;
+          }
+        });
+      }
+      if (body.unban === true) db.users[idx].disabled = false;
       if (typeof body.displayName === 'string') {
         const dn = body.displayName.trim().slice(0, 30);
         if (dn) db.users[idx].displayName = dn;
@@ -1250,7 +1319,30 @@ module.exports = async function handler(req, res) {
         db.users[idx].username = un;
       }
       await writeDB(db);
-      return sendJSON(res, 200, publicUser(db.users[idx]));
+      return sendJSON(res, 200, Object.assign({}, publicUser(db.users[idx]), { bannedDevices: __banCount, deviceCount: (db.users[idx].deviceIds || []).length }));
+    }
+
+    // 封禁设备列表
+    if (pathname === '/api/banned-devices' && method === 'GET') {
+      if (user.role !== 'admin') return sendJSON(res, 403, { error: '需要管理员权限' });
+      return sendJSON(res, 200, bannedDeviceList(db));
+    }
+    if (pathname === '/api/banned-devices' && method === 'POST') {
+      if (user.role !== 'admin') return sendJSON(res, 403, { error: '需要管理员权限' });
+      var b = await readJSON(req);
+      var devId = String(b.deviceId || '').trim();
+      if (!devId) return sendJSON(res, 400, { error: '设备码不能为空' });
+      var lst = bannedDeviceList(db);
+      if (!lst.some(function (x) { return x.id === devId; })) lst.push({ id: devId, username: String(b.username || ''), at: new Date().toISOString() });
+      await writeDB(db);
+      return sendJSON(res, 200, { ok: true, bannedDevices: lst.length });
+    }
+    const banMatch = pathname.match(/^\/api\/banned-devices\/([A-Za-z0-9_-]{3,80})$/);
+    if (banMatch && method === 'DELETE') {
+      if (user.role !== 'admin') return sendJSON(res, 403, { error: '需要管理员权限' });
+      db.config.bannedDevices = bannedDeviceList(db).filter(function (d) { return d.id !== banMatch[1]; });
+      await writeDB(db);
+      return sendJSON(res, 200, { ok: true });
     }
 
     // 备份

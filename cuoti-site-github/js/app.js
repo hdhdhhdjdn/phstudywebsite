@@ -4,6 +4,24 @@
 (function () {
   'use strict';
 
+  // 全局错误捕获：把出错文件/行号显示出来（诊断用）
+  window.addEventListener('error', function (ev) {
+    try {
+      var where = String(ev.filename || '').split('/').pop() + ':' + ev.lineno + ':' + ev.colno;
+      var msg = '脚本错误 ' + (ev.message || '') + ' @' + where;
+      if (window.console) console.error(msg, ev.error);
+      if (typeof toast === 'function') toast(msg, 'err');
+    } catch (e) {}
+  });
+  window.addEventListener('unhandledrejection', function (ev) {
+    try {
+      var r = ev.reason || {};
+      var msg = '异步错误 ' + (r.stack || r.message || String(r));
+      if (window.console) console.error(msg, r);
+      if (typeof toast === 'function') toast(msg.slice(0, 240), 'err');
+    } catch (e) {}
+  });
+
   // ======================= 常量 =======================
   var SUBJECTS = [
     '数学 AA', '数学 AI', '物理', '化学', '生物',
@@ -51,7 +69,8 @@
     fqHistory: [],
     cloud: false,
     me: null,
-    tab: 'items',
+    tab: 'home',
+    homeOpen: { math: true },
     groupMode: false,
     filters: { subject: '', topic: '', cause: '', status: '', q: '' },
     editing: null,
@@ -271,8 +290,26 @@
     return t;
   }
 
+  // Unicode 上下标 → 真正的 <sup>/<sub>（OCR 常见：ω₀、mr²、10⁻¹⁹）
+  var UNI_SUP = { '⁰':'0','¹':'1','²':'2','³':'3','⁴':'4','⁵':'5','⁶':'6','⁷':'7','⁸':'8','⁹':'9','⁺':'+','⁻':'−','⁼':'=','⁽':'(','⁾':')','ⁿ':'n' };
+  var UNI_SUB = { '₀':'0','₁':'1','₂':'2','₃':'3','₄':'4','₅':'5','₆':'6','₇':'7','₈':'8','₉':'9','₊':'+','₋':'−','₌':'=','₍':'(','₎':')' };
+  function formatUnicodeScripts(str) {
+    var t = String(str);
+    t = t.replace(/[\u2070\u00b9\u00b2\u00b3\u2074-\u207f]+/g, function (m) {
+      var out = '';
+      for (var i = 0; i < m.length; i++) out += (UNI_SUP[m[i]] || m[i]);
+      return '<sup>' + out + '</sup>';
+    });
+    t = t.replace(/[\u2080-\u209f]+/g, function (m) {
+      var out = '';
+      for (var i = 0; i < m.length; i++) out += (UNI_SUB[m[i]] || m[i]);
+      return '<sub>' + out + '</sub>';
+    });
+    return t;
+  }
+
   function formatPlainMath(str) {
-    return formatUnits(formatChem(formatMathShortcuts(String(str))));
+    return formatUnits(formatChem(formatMathShortcuts(formatUnicodeScripts(String(str)))));
   }
 
   // 渲染失败时回退成原文，绝不显示 undefined
@@ -441,6 +478,18 @@
       console.error(e);
       showBanner('启动失败：' + (e && e.message ? e.message : e));
       renderCurrent();
+    });
+  }
+
+  function restoreMissingImages() {
+    if (!state.items || !state.items.length) return;
+    state.items.forEach(function (it) {
+      if (!(it.imageIds || []).length && (it.prevImageIds || []).length) {
+        it.imageIds = it.prevImageIds.slice();
+        it.prevImageIds = [];
+        it.updatedAt = new Date().toISOString();
+        DataStore.put('items', it).catch(function () {});
+      }
     });
   }
 
@@ -638,21 +687,590 @@
   // ======================= 选项卡 =======================
   function showTab(name) {
     state.tab = name;
-    $$('.tab').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === name); });
+    try { var __um = $('#user-menu'); if (__um) __um.classList.add('hidden'); } catch (e) {}
+    var __navName = name === 'browse' ? 'home' : name;
+    $$('.tab').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === __navName); });
     $$('.panel').forEach(function (p) { p.classList.toggle('hidden', p.id !== 'panel-' + name); });
     renderCurrent();
+    try { renderCrumb(); } catch (e) {}
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  // ======================= 首页 =======================
+  var HOME_GROUPS = [
+    { id: 'math', title: 'IB Mathematics 数学', color: '#29a4e8', subjects: ['数学 AA', '数学 AI'], icons: ['∫', 'Σ'] },
+    { id: 'science', title: 'IB Sciences 科学', color: '#2c3e63', subjects: ['物理', '化学', '生物'], icons: ['⚛', '⚗', '🧬'] },
+    { id: 'society', title: 'IB Individuals & Societies 社会', color: '#c2452e', subjects: ['经济', '商业管理', '历史', '地理', '哲学'], icons: ['💼', '📊', '🌿', '🧠', '🏛'] }
+  ];;
+
+  function renderHome() {
+    var box = $('#home-groups');
+    if (!box) return;
+    var items = state.items || [];
+    $('#home-total').textContent = items.length;
+    var todo = items.filter(function (it) { return statusOf(it.id) !== 'mastered'; }).length;
+    $('#home-todo').textContent = todo;
+
+    var html = '';
+    HOME_GROUPS.forEach(function (g) {
+      var subs = g.subjects.filter(function (s) { return SUBJECTS.indexOf(s) >= 0; });
+      var n = items.filter(function (it) { return subs.indexOf(it.subject) >= 0; }).length;
+      var open = !!(state.homeOpen && state.homeOpen[g.id]);
+      html += '<div class="hg' + (open ? ' open' : '') + '" style="--hgc:' + g.color + '">' +
+        '<div class="hg-head" data-action="home-toggle" data-group="' + g.id + '">' +
+          '<span class="hg-chev">' + (open ? '⌃' : '⌄') + '</span>' +
+          '<span class="hg-title">' + esc(g.title) + '</span>' +
+          '<span class="hg-count">' + n + ' 题</span>' +
+          '<span class="hg-icons">' + g.icons.map(function (ic) { return '<span class="hg-icon">' + ic + '</span>'; }).join('') + '</span>' +
+        '</div>';
+      if (open) {
+        html += '<div class="hg-body">' + subs.map(function (s) {
+          var c = items.filter(function (it) { return it.subject === s; }).length;
+          var t = items.filter(function (it) { return it.subject === s && statusOf(it.id) !== 'mastered'; }).length;
+          return '<button type="button" class="hg-card" data-action="home-subject" data-subject="' + esc(s) + '">' +
+            '<span class="hg-card-name">' + esc(s) + '</span>' +
+            '<span class="hg-card-meta">' + c + ' 题 · 未掌握 ' + t + '</span>' +
+            '<span class="hg-card-go">›</span>' +
+          '</button>';
+        }).join('') + '</div>';
+      }
+      html += '</div>';
+    });
+    box.innerHTML = html;
+  }
+
+
+  // ======================= 物理：大纲 / 题目列表 / 题目详情 =======================
+  var PHYS_OUTLINE = [
+    { code: 'A', kicker: 'Theme A', title: 'Space, Time, and Motion', subs: [
+      { code: 'A.1', name: 'A.1 – Kinematics', desc: 'Displacement, Velocity, Acceleration, Uniform Acceleration Equations, Projectile Motion' },
+      { code: 'A.2', name: 'A.2 – Forces & Momentum', desc: 'Forces, Free-Body Diagrams, Newton\'s Laws, Friction, Equilibrium, Momentum, Impulse, Collisions, Circular Motion' },
+      { code: 'A.3', name: 'A.3 – Work, Energy, and Power', desc: 'Work, Kinetic Energy, Gravitational and Elastic Potential Energy, Power, Conservation of Energy, Efficiency' },
+      { code: 'A.4', name: 'A.4 – Rotational Mechanics', desc: 'Torque, Angular Speed, Angular Acceleration, Moment of Inertia, Angular Momentum, Rotational Kinetic Energy' },
+      { code: 'A.5', name: 'A.5 – Special Relativity', desc: 'Reference Frames, Galilean Relativity, Special Relativity, Lorentz Transformations, Space-Time Diagrams, Simultaneity' }
+    ] },
+    { code: 'B', kicker: 'Theme B', title: 'The Particulate Nature of Matter', subs: [
+      { code: 'B.1', name: 'B.1 – Thermal Energy Transfers', desc: 'Conduction, Convection, Radiation, Specific Heat Capacity, Latent Heat, Phase Changes' },
+      { code: 'B.2', name: 'B.2 – Greenhouse Effect', desc: 'Greenhouse Effect, Greenhouse Gases, Energy Balance, Global Warming' },
+      { code: 'B.3', name: 'B.3 – Ideal Gas Model', desc: 'Ideal Gas Law, Boyle\'s Law, Charles\'s Law, Kinetic Theory, Pressure' },
+      { code: 'B.4', name: 'B.4 – Thermodynamics', desc: 'First Law of Thermodynamics, Second Law, Entropy, Heat Engines, Thermodynamic Cycles' },
+      { code: 'B.5', name: 'B.5 – Electric Circuits', desc: 'Electric Current, Ohm\'s Law, Resistance, Series & Parallel Circuits, Electric Power' }
+    ] },
+    { code: 'C', kicker: 'Theme C', title: 'Wave Behaviour', subs: [
+      { code: 'C.1', name: 'C.1 – Simple Harmonic Motion', desc: 'Simple Harmonic Motion, Period, Frequency, Amplitude, Simple Pendulum, Mass-Spring System, Energy Changes, Graphs of SHM' },
+      { code: 'C.2', name: 'C.2 – Travelling Waves', desc: 'Transverse Waves, Longitudinal Waves, Sound Waves, Electromagnetic Waves, Wave Equation' },
+      { code: 'C.3', name: 'C.3 – Refraction, Diffraction, Superposition, and Interference', desc: 'Reflection, Diffraction, Snell\'s Law, Superposition, Single-Slit, Two-Source & Multi-Slit Diffraction and Interference' },
+      { code: 'C.4', name: 'C.4 – Standing Waves & Resonance', desc: 'Standing Waves, Vibrating Strings, Vibrating Air Columns, Resonance, Damping' },
+      { code: 'C.5', name: 'C.5 – Doppler Effect', desc: 'Moving Source & Moving Observer Doppler Effects' }
+    ] },
+    { code: 'D', kicker: 'Theme D', title: 'Fields', subs: [
+      { code: 'D.1', name: 'D.1 – Gravitational Fields & Potential', desc: 'Newton\'s Law of Gravitation, Gravitational Field Strength, Gravitational Potential, Orbits, Escape Velocity' },
+      { code: 'D.2', name: 'D.2 – Electromagnetic Fields & Potential', desc: 'Coulomb\'s Law, Electric Field, Electric Potential, Magnetic Field, Magnetic Force' },
+      { code: 'D.3', name: 'D.3 – Motion in Electromagnetic Fields', desc: 'Charged Particles in Fields, Millikan\'s Experiment, Hall Effect, Mass Spectrometer' },
+      { code: 'D.4', name: 'D.4 – Electromagnetic Induction', desc: 'Faraday\'s Law, Lenz\'s Law, Magnetic Flux, AC Generation, Transformers' }
+    ] },
+    { code: 'E', kicker: 'Theme E', title: 'Nuclear & Quantum Physics', subs: [
+      { code: 'E.1', name: 'E.1 – Atomic Structure', desc: 'Emission & Absorption Spectra, Rutherford Scattering, Bohr Hydrogen Model, Quantization of Angular Momentum' },
+      { code: 'E.2', name: 'E.2 – Quantum Physics', desc: 'Photoelectric Effect, Wave-Particle Duality, de Broglie Wavelength, Compton Scattering' },
+      { code: 'E.3', name: 'E.3 – Radioactive Decay', desc: 'Binding Energy, Mass-Energy Equivalence, Strong Nuclear Force, Quantitative Radioactive Decay, Half-Life, Neutrinos' },
+      { code: 'E.4', name: 'E.4 – Nuclear Fission', desc: 'Nuclear Fission, Chain Reactions, Nuclear Power Generation' },
+      { code: 'E.5', name: 'E.5 – Stellar Properties & Processes', desc: 'Nuclear Fusion in Stars, Stellar Evolution, Stellar Parallax, Stellar Spectra' }
+    ] },
+    { code: 'TOOLS', kicker: 'Scientific Skills & Tools', title: 'Scientific Skills & Tools', subs: [
+      { code: 'TOOLS', name: 'Scientific Skills & Tools', desc: 'Measurement, Processing Uncertainties, Vectors, SI Units, Significant Figures, Accuracy, Precision' }
+    ] }
+  ];
+
+
+  var CHEM_OUTLINE = [
+    { code: 'S1', kicker: 'Structure 1', title: 'Models of the Particulate Nature of Matter', subs: [
+      { code: 'S1.1', name: 'S1.1 – Introduction to the particulate nature of matter', desc: 'States of Matter, Changes of State, Kinetic Molecular Theory, Diffusion' },
+      { code: 'S1.2', name: 'S1.2 – The nuclear atom', desc: 'Atomic Structure, Subatomic Particles, Isotopes, Mass Spectrometry' },
+      { code: 'S1.3', name: 'S1.3 – Electron configurations', desc: 'Energy Levels, Orbitals, Electron Configurations, Emission Spectra' },
+      { code: 'S1.4', name: 'S1.4 – Counting particles by mass: The mole', desc: 'Mole Concept, Avogadro Constant, Molar Mass, Empirical and Molecular Formula' },
+      { code: 'S1.5', name: 'S1.5 – Ideal gases', desc: 'Ideal Gas Law, Gas Laws, Molar Volume, Kinetic Theory' }
+    ] },
+    { code: 'S2', kicker: 'Structure 2', title: 'Models of Bonding and Structure', subs: [
+      { code: 'S2.1', name: 'S2.1 – The ionic model', desc: 'Ionic Bonding, Lattice Structure, Properties of Ionic Compounds' },
+      { code: 'S2.2', name: 'S2.2 – The covalent model', desc: 'Covalent Bonding, Lewis Structures, Shapes of Molecules, Polarity' },
+      { code: 'S2.3', name: 'S2.3 – The metallic model', desc: 'Metallic Bonding, Giant Metallic Structures, Properties of Metals, Alloys' },
+      { code: 'S2.4', name: 'S2.4 – From models to materials', desc: 'Intermolecular Forces, Giant Molecular Structures, Physical Properties' }
+    ] },
+    { code: 'S3', kicker: 'Structure 3', title: 'Classification of Matter', subs: [
+      { code: 'S3.1', name: 'S3.1 – The periodic table: Classification of elements', desc: 'Periodic Trends, Groups and Periods, Electron Configuration, Reactivity' },
+      { code: 'S3.2', name: 'S3.2 – Functional groups: Classification of organic compounds', desc: 'Homologous Series, Functional Groups, IUPAC Naming, Structural Isomers' }
+    ] },
+    { code: 'R1', kicker: 'Reactivity 1', title: 'What Drives Chemical Reactions?', subs: [
+      { code: 'R1.1', name: 'R1.1 – Measuring enthalpy changes', desc: 'Enthalpy Change, Calorimetry, q = mcΔT, Bond Enthalpies' },
+      { code: 'R1.2', name: 'R1.2 – Energy cycles in reactions', desc: 'Hess Law, Enthalpy Cycles, Standard Enthalpy of Formation and Combustion' },
+      { code: 'R1.3', name: 'R1.3 – Energy from fuels', desc: 'Fuels, Combustion, Energy Density, Greenhouse Gases' },
+      { code: 'R1.4', name: 'R1.4 – Entropy and spontaneity', desc: 'Entropy, Spontaneity, Gibbs Free Energy' }
+    ] },
+    { code: 'R2', kicker: 'Reactivity 2', title: 'How Much, How Fast and How Far?', subs: [
+      { code: 'R2.1', name: 'R2.1 – How much? The amount of chemical change', desc: 'Stoichiometry, Limiting Reactant, Titration Calculations, Yield' },
+      { code: 'R2.2', name: 'R2.2 – How fast? The rate of chemical change', desc: 'Rate of Reaction, Collision Theory, Activation Energy, Catalysts, Boltzmann Distribution' },
+      { code: 'R2.3', name: 'R2.3 – How far? The extent of chemical change', desc: 'Chemical Equilibrium, Le Chatelier Principle, Equilibrium Constants' }
+    ] },
+    { code: 'R3', kicker: 'Reactivity 3', title: 'What Are the Mechanisms of Chemical Change?', subs: [
+      { code: 'R3.1', name: 'R3.1 – Proton transfer reactions', desc: 'Acids and Bases, pH, Neutralization, Buffers, Titration Curves' },
+      { code: 'R3.2', name: 'R3.2 – Electron transfer reactions', desc: 'Redox Reactions, Oxidation States, Electrochemical Cells, Electrolysis' },
+      { code: 'R3.3', name: 'R3.3 – Electron sharing reactions', desc: 'Radical Substitution, Addition Reactions, Reaction Mechanisms' },
+      { code: 'R3.4', name: 'R3.4 – Electron-pair sharing reactions', desc: 'Nucleophilic Substitution, Condensation, Elimination Reactions' }
+    ] },
+    { code: 'TOOLS', kicker: 'Tools & Inquiries', title: 'Tools & Inquiries', subs: [
+      { code: 'TOOLS.1', name: 'Experimental techniques', desc: 'Apparatus, Measurement, Laboratory Safety, Experimental Design' },
+      { code: 'TOOLS.2', name: 'Mathematics tools', desc: 'Graphing, Units, Significant Figures, Error Analysis' },
+      { code: 'TOOLS.3', name: 'Collecting and processing data', desc: 'Data Collection, Tables, Graphs, Processing Uncertainties' },
+      { code: 'TOOLS.4', name: 'Concluding and evaluating', desc: 'Conclusions, Evaluation, Accuracy, Precision, Improvements' }
+    ] }
+  ];
+
+  var MATH_AA_OUTLINE = [
+    { code: 'AA1', kicker: 'Topic 1', title: 'Number & Algebra', subs: [
+      { code: 'AA1.1', name: 'AA1.1 – Sequences & Series', desc: 'Arithmetic & Geometric Sequences, Sums, Sigma Notation, Applications' },
+      { code: 'AA1.2', name: 'AA1.2 – Financial and Growth Models', desc: 'Compound Interest & Depreciation, Exponential Growth & Decay, Financial Modelling' },
+      { code: 'AA1.3', name: 'AA1.3 – Exponents & Logarithms', desc: 'Exponent & Log Laws, Solving Exponential & Logarithmic Equations' },
+      { code: 'AA1.4', name: 'AA1.4 – Binomial Theorem', desc: 'Pascal Triangle & nCr, Binomial Expansions, Finding Terms & Coefficients' },
+      { code: 'AA1.5', name: 'AA1.5 – Counting Principles', desc: 'Permutations, Combinations, Arrangements, Counting Problems' },
+      { code: 'AA1.6', name: 'AA1.6 – Complex Numbers', desc: 'Complex Arithmetic, Argand Diagrams, Modulus & Argument, Polar Form' },
+      { code: 'AA1.7', name: 'AA1.7 – Complex Numbers: Geometric Representations', desc: 'Geometric Representation, Loci, Roots of Complex Numbers' },
+      { code: 'AA1.8', name: 'AA1.8 – Proofs', desc: 'Simple Deductive Proofs, LHS to RHS Proofs, Proof by Contradiction' },
+      { code: 'AA1.9', name: 'AA1.9 – Proof by Induction: Series, Divisibility, Inequalities', desc: 'Mathematical Induction, Series, Divisibility, Inequalities' },
+      { code: 'AA1.10', name: 'AA1.10 – Proof by Induction: Differentiation, Integration', desc: 'Mathematical Induction Applied to Calculus' },
+      { code: 'AA1.11', name: 'AA1.11 – Systems of Equations', desc: 'Simultaneous Equations, Linear Systems, Intersection of Curves' }
+    ] },
+    { code: 'AA2', kicker: 'Topic 2', title: 'Functions', subs: [
+      { code: 'AA2.1', name: 'AA2.1 – Properties of Functions', desc: 'Domain & Range, Composite & Inverse Functions, Function Notation' },
+      { code: 'AA2.2', name: 'AA2.2 – Quadratics', desc: 'Quadratic Equations, Discriminant, Completing the Square, Inequalities' },
+      { code: 'AA2.3', name: 'AA2.3 – Rational Functions', desc: 'Rational Expressions, Asymptotes, Graphing Rational Functions' },
+      { code: 'AA2.4', name: 'AA2.4 – Exponential & Logarithmic Functions', desc: 'Exponential & Logarithmic Graphs, Transformations, Equations' },
+      { code: 'AA2.5', name: 'AA2.5 – Polynomials', desc: 'Polynomial Operations, Roots, Factor & Remainder Theorem' },
+      { code: 'AA2.6', name: 'AA2.6 – Modulus & Inequalities', desc: 'Modulus Functions, Absolute Value Equations, Inequalities' },
+      { code: 'AA2.7', name: 'AA2.7 – Transformations', desc: 'Translations, Reflections, Stretches, Composite Transformations' },
+      { code: 'AA2.8', name: 'AA2.8 – Function Sketching', desc: 'Sketching Graphs, Key Features, Curve Analysis' }
+    ] },
+    { code: 'AA3', kicker: 'Topic 3', title: 'Geometry & Trigonometry', subs: [
+      { code: 'AA3.1', name: 'AA3.1 – Triangle Geometry', desc: 'Sine & Cosine Rules, Area of a Triangle, 3D Trigonometry' },
+      { code: 'AA3.2', name: 'AA3.2 – Circle Geometry', desc: 'Arcs, Sectors, Segments, Angles in Circles' },
+      { code: 'AA3.3', name: 'AA3.3 – Geometry & Shapes', desc: 'Volume & Surface Area, Angles, Similar Shapes' },
+      { code: 'AA3.4', name: 'AA3.4 – Trigonometric Identities & Graphs', desc: 'Identities, Solving Trigonometric Equations, Graphs' },
+      { code: 'AA3.5', name: 'AA3.5 – Trigonometric Functions', desc: 'Sine, Cosine & Tangent, Unit Circle, Reciprocal Functions' },
+      { code: 'AA3.6', name: 'AA3.6 – Vectors', desc: 'Vector Operations, Scalar Product, Lines in 3D' },
+      { code: 'AA3.7', name: 'AA3.7 – Vectors & Planes', desc: 'Planes, Vector Equations, Angles, Intersections' }
+    ] },
+    { code: 'AA4', kicker: 'Topic 4', title: 'Statistics & Probability', subs: [
+      { code: 'AA4.1', name: 'AA4.1 – Statistics', desc: 'Mean, Median, Mode, Standard Deviation, Variance, Box Plots' },
+      { code: 'AA4.2', name: 'AA4.2 – Bivariate Statistics', desc: 'Scatter Diagrams, Correlation, Least Squares Regression' },
+      { code: 'AA4.3', name: 'AA4.3 – Probability', desc: 'Venn Diagrams, Tree Diagrams, Conditional Probability' },
+      { code: 'AA4.4', name: 'AA4.4 – Distributions', desc: 'Discrete & Continuous Distributions, Expectation, Variance' },
+      { code: 'AA4.5', name: 'AA4.5 – Continuous Random Variables', desc: 'Probability Density Functions, Cumulative Distribution, Expectation' },
+      { code: 'AA4.6', name: 'AA4.6 – Binomial Distribution', desc: 'Binomial Distribution, Mean & Variance, Probabilities' },
+      { code: 'AA4.7', name: 'AA4.7 – Normal Distribution', desc: 'Normal Distribution, Standard Normal, z-values, Inverse Normal' }
+    ] },
+    { code: 'AA5', kicker: 'Topic 5', title: 'Calculus I', subs: [
+      { code: 'AA5.1', name: 'AA5.1 – Differential Calculus', desc: 'Derivatives, Rules of Differentiation, Tangents & Normals' },
+      { code: 'AA5.2', name: 'AA5.2 – Trigonometric Differentiation', desc: 'Derivatives of Trigonometric Functions, Chain Rule' },
+      { code: 'AA5.3', name: 'AA5.3 – Optimization', desc: 'Maximum & Minimum Problems, Stationary Points' },
+      { code: 'AA5.4', name: 'AA5.4 – L Hopital Rule', desc: 'Limits, Indeterminate Forms, L Hopital Rule' },
+      { code: 'AA5.5', name: 'AA5.5 – Implicit Differentiation', desc: 'Implicit Functions, Differentiating with Respect to x' },
+      { code: 'AA5.6', name: 'AA5.6 – Related Rates of Change', desc: 'Rates of Change, Connected Variables, Applications' },
+      { code: 'AA5.7', name: 'AA5.7 – Kinematics', desc: 'Displacement, Velocity, Acceleration, Motion Graphs' }
+    ] },
+    { code: 'AA6', kicker: 'Topic 6', title: 'Calculus II', subs: [
+      { code: 'AA6.1', name: 'AA6.1 – Integral Calculus', desc: 'Indefinite & Definite Integrals, Areas Under Curves' },
+      { code: 'AA6.2', name: 'AA6.2 – Volumes of Revolution', desc: 'Volumes of Revolution, Rotating Curves, Integration' },
+      { code: 'AA6.3', name: 'AA6.3 – Integration: Parts & Substitution', desc: 'Integration by Parts, Integration by Substitution' },
+      { code: 'AA6.4', name: 'AA6.4 – Trigonometric Integration', desc: 'Integrals of Trigonometric Functions' },
+      { code: 'AA6.5', name: 'AA6.5 – Kinematics Integration & Mixed', desc: 'Displacement, Velocity, Acceleration, Mixed Problems' },
+      { code: 'AA6.6', name: 'AA6.6 – Differential Equations', desc: 'First Order Differential Equations, Separable Variables, Slope Fields' },
+      { code: 'AA6.7', name: 'AA6.7 – Maclaurin Series', desc: 'Maclaurin Series, Series Expansions, Approximations' }
+    ] }
+  ];
+
+  var MATH_AI_OUTLINE = [
+    { code: 'AI1', kicker: 'Topic 1', title: 'Number & Algebra', subs: [
+      { code: 'AI1.1', name: 'AI1.1 – Number Skills', desc: 'Standard Form, Rounding, Percentages, Approximation' },
+      { code: 'AI1.2', name: 'AI1.2 – Sequences and Series', desc: 'Arithmetic & Geometric Sequences, Sums, Applications' },
+      { code: 'AI1.3', name: 'AI1.3 – Financial Mathematics', desc: 'Compound Interest, Loans, Bonds, Depreciation' },
+      { code: 'AI1.4', name: 'AI1.4 – Complex Numbers', desc: 'Complex Arithmetic, Argand Diagrams, Polar Form' },
+      { code: 'AI1.5', name: 'AI1.5 – Matrices', desc: 'Matrix Operations, Determinants, Inverses, Eigenvalues' },
+      { code: 'AI1.6', name: 'AI1.6 – Systems of Linear Equations', desc: 'Linear Systems, Intersection of Lines, Matrix Methods' }
+    ] },
+    { code: 'AI2', kicker: 'Topic 2', title: 'Functions I', subs: [
+      { code: 'AI2.1', name: 'AI2.1 – Straight Line Equations', desc: 'Gradient, Intercepts, Equations of Lines' },
+      { code: 'AI2.2', name: 'AI2.2 – Linear Functions', desc: 'Linear Models, Applications, Piecewise Linear' },
+      { code: 'AI2.3', name: 'AI2.3 – Quadratic Functions', desc: 'Quadratic Models, Roots, Vertex, Applications' },
+      { code: 'AI2.4', name: 'AI2.4 – Cubic Functions', desc: 'Cubic Graphs, Key Features, Transformations' },
+      { code: 'AI2.5', name: 'AI2.5 – Direct and Inverse Variation', desc: 'Direct Variation, Inverse Variation, Proportion' },
+      { code: 'AI2.6', name: 'AI2.6 – Exponential Functions', desc: 'Exponential Growth & Decay, Modelling' },
+      { code: 'AI2.7', name: 'AI2.7 – Logarithmic Functions', desc: 'Logarithms, Log Laws, Solving Equations' }
+    ] },
+    { code: 'AI3', kicker: 'Topic 3', title: 'Functions II', subs: [
+      { code: 'AI3.1', name: 'AI3.1 – Sinusoidal Functions', desc: 'Sine & Cosine Models, Amplitude, Period, Phase Shift' },
+      { code: 'AI3.2', name: 'AI3.2 – Logistic Functions', desc: 'Logistic Growth, Carrying Capacity, Modelling' },
+      { code: 'AI3.3', name: 'AI3.3 – Piecewise Functions', desc: 'Piecewise Models, Step Functions, Applications' },
+      { code: 'AI3.4', name: 'AI3.4 – Other Functions', desc: 'Power and Other Models' },
+      { code: 'AI3.5', name: 'AI3.5 – Composite Functions', desc: 'Composite Functions, Domain & Range, Notation' },
+      { code: 'AI3.6', name: 'AI3.6 – Inverse Functions', desc: 'Inverse Functions, Domain & Range, Graphs' },
+      { code: 'AI3.7', name: 'AI3.7 – Function Transformations', desc: 'Translations, Reflections, Stretches, Composite Transformations' }
+    ] },
+    { code: 'AI4', kicker: 'Topic 4', title: 'Geometry & Trigonometry', subs: [
+      { code: 'AI4.1', name: 'AI4.1 – Geometry of 3D Shapes', desc: 'Volume & Surface Area, 3D Geometry, Right Triangles' },
+      { code: 'AI4.2', name: 'AI4.2 – Triangle Geometry', desc: 'Sine Rule, Cosine Rule, Areas, Bearings' },
+      { code: 'AI4.3', name: 'AI4.3 – Circle Geometry', desc: 'Arcs, Sectors, Segments, Circle Theorems' },
+      { code: 'AI4.4', name: 'AI4.4 – Mixed Geometry', desc: 'Combined Geometry Problems, Compass Directions' },
+      { code: 'AI4.5', name: 'AI4.5 – Voronoi Diagrams', desc: 'Voronoi Diagrams, Perpendicular Bisectors, Nearest Neighbour' },
+      { code: 'AI4.6', name: 'AI4.6 – Geometric Transformations', desc: 'Translations, Rotations, Reflections, Enlargements' },
+      { code: 'AI4.7', name: 'AI4.7 – Vectors', desc: 'Vector Operations, Magnitude, Direction, Applications' },
+      { code: 'AI4.8', name: 'AI4.8 – Graph Theory', desc: 'Vertices, Edges, Degree, Trails, Circuits, Spanning Trees' }
+    ] },
+    { code: 'AI5', kicker: 'Topic 5', title: 'Statistics & Probability I', subs: [
+      { code: 'AI5.1', name: 'AI5.1 – Descriptive Statistics', desc: 'Mean, Median, Mode, Quartiles, Standard Deviation, Box Plots' },
+      { code: 'AI5.2', name: 'AI5.2 – Probability', desc: 'Probability Rules, Venn Diagrams, Tree Diagrams' },
+      { code: 'AI5.3', name: 'AI5.3 – Transition Matrices and Markov Chains', desc: 'Transition Matrices, State Vectors, Markov Chains' },
+      { code: 'AI5.4', name: 'AI5.4 – Discrete Probability Distributions', desc: 'Discrete Random Variables, Expected Value, Variance' },
+      { code: 'AI5.5', name: 'AI5.5 – The Binomial Distribution', desc: 'Binomial Distribution, Mean & Variance, Probabilities' },
+      { code: 'AI5.6', name: 'AI5.6 – The Poisson Distribution', desc: 'Poisson Distribution, Mean & Variance, Applications' },
+      { code: 'AI5.7', name: 'AI5.7 – The Normal Distribution', desc: 'Normal Distribution, z-values, Inverse Normal' }
+    ] },
+    { code: 'AI6', kicker: 'Topic 6', title: 'Statistics & Probability II', subs: [
+      { code: 'AI6.1', name: 'AI6.1 – Linear Regression', desc: 'Scatter Diagrams, Correlation, Regression Line' },
+      { code: 'AI6.2', name: 'AI6.2 – Spearman Rank Correlation', desc: 'Rank Correlation, Spearman Coefficient, Interpretation' },
+      { code: 'AI6.3', name: 'AI6.3 – Non-linear Regression', desc: 'Non-linear Models, Transformations, Regression' },
+      { code: 'AI6.4', name: 'AI6.4 – Chi-squared Tests', desc: 'Chi-squared Test, Contingency Tables, Goodness of Fit' },
+      { code: 'AI6.5', name: 'AI6.5 – t-tests and z-tests', desc: 'Hypothesis Testing, t-tests, z-tests' },
+      { code: 'AI6.6', name: 'AI6.6 – Confidence Intervals', desc: 'Confidence Intervals, Margin of Error, Interpretation' },
+      { code: 'AI6.7', name: 'AI6.7 – Linear Regression Tests', desc: 'Linear Regression t-test, Inference for Slope' },
+      { code: 'AI6.8', name: 'AI6.8 – Tests for Population Mean and Proportion', desc: 'Hypothesis Tests, Population Mean, Proportion' }
+    ] },
+    { code: 'AI7', kicker: 'Topic 7', title: 'Calculus', subs: [
+      { code: 'AI7.1', name: 'AI7.1 – Differentiation', desc: 'Derivatives, Rules, Tangents, Rates of Change' },
+      { code: 'AI7.2', name: 'AI7.2 – Optimization', desc: 'Maximum & Minimum Problems, Stationary Points' },
+      { code: 'AI7.3', name: 'AI7.3 – Anti-differentiation', desc: 'Indefinite Integrals, Integration Rules' },
+      { code: 'AI7.4', name: 'AI7.4 – Integration and Areas', desc: 'Definite Integrals, Areas Under Curves, Applications' },
+      { code: 'AI7.5', name: 'AI7.5 – The Trapezoidal Rule', desc: 'Trapezoidal Rule, Numerical Integration' },
+      { code: 'AI7.6', name: 'AI7.6 – Integration and Volumes', desc: 'Volumes of Revolution, Integration' },
+      { code: 'AI7.7', name: 'AI7.7 – Kinematics', desc: 'Displacement, Velocity, Acceleration, Motion Graphs' },
+      { code: 'AI7.8', name: 'AI7.8 – Differential Equations', desc: 'Differential Equations, Separable Variables, Slope Fields' }
+    ] }
+  ];
+
+  var BUSINESS_OUTLINE = [
+    { code: 'BM1', kicker: 'Unit 1', title: 'Introduction to Business Management', subs: [
+      { code: 'BM1.1', name: 'BM1.1 – What is a Business?', desc: 'Business Activity, Inputs, Outputs, Sectors, Adding Value' },
+      { code: 'BM1.2', name: 'BM1.2 – Types of Business Entities', desc: 'Sole Trader, Partnership, Private Limited, Public Limited, For-Profit and Non-Profit' },
+      { code: 'BM1.3', name: 'BM1.3 – Business Objectives', desc: 'Mission, Vision, Aims, Objectives, SMART Goals' },
+      { code: 'BM1.4', name: 'BM1.4 – Stakeholders', desc: 'Internal and External Stakeholders, Stakeholder Conflict, Objectives' },
+      { code: 'BM1.5', name: 'BM1.5 – Growth and Evolution', desc: 'Organic Growth, External Growth, Mergers, Takeovers, Joint Ventures' },
+      { code: 'BM1.6', name: 'BM1.6 – Multinational Companies', desc: 'MNCs, Globalisation, Reasons for Expansion, Advantages and Disadvantages' }
+    ] },
+    { code: 'BM2', kicker: 'Unit 2', title: 'Human Resource Management', subs: [
+      { code: 'BM2.1', name: 'BM2.1 – Introduction to Human Resource Management', desc: 'Human Resource Planning, Workforce Planning, Recruitment and Selection' },
+      { code: 'BM2.2', name: 'BM2.2 – Organizational Structure', desc: 'Hierarchy, Span of Control, Delegation, Centralisation, Decentralisation, Delayering' },
+      { code: 'BM2.3', name: 'BM2.3 – Leadership and Management', desc: 'Leadership Styles, Autocratic, Democratic, Laissez-faire, Paternalistic' },
+      { code: 'BM2.4', name: 'BM2.4 – Motivation and Demotivation', desc: 'Motivation Theories, Maslow, Herzberg, Financial and Non-financial Rewards' },
+      { code: 'BM2.5', name: 'BM2.5 – Organizational Culture', desc: 'Organizational Culture, Cultural Change, Types of Culture' },
+      { code: 'BM2.6', name: 'BM2.6 – Communication', desc: 'Channels of Communication, Barriers, Formal and Informal Communication' },
+      { code: 'BM2.7', name: 'BM2.7 – Industrial Employee Relations', desc: 'Trade Unions, Collective Bargaining, Industrial Action, Conflict Resolution' }
+    ] },
+    { code: 'BM3', kicker: 'Unit 3', title: 'Finance and Accounts', subs: [
+      { code: 'BM3.1', name: 'BM3.1 – Introduction to Finance', desc: 'Role of Finance, Finance Departments, Financial Management' },
+      { code: 'BM3.2', name: 'BM3.2 – Sources of Finance', desc: 'Internal and External Sources, Short-term and Long-term Finance' },
+      { code: 'BM3.3', name: 'BM3.3 – Costs and Revenues', desc: 'Fixed, Variable, Total Costs, Revenue, Contribution, Break-even' },
+      { code: 'BM3.4', name: 'BM3.4 – Final Accounts', desc: 'Income Statement, Balance Sheet, Depreciation, Provisions' },
+      { code: 'BM3.5', name: 'BM3.5 – Profitability and Liquidity Ratio Analysis', desc: 'Gross Profit Margin, Net Profit Margin, Liquidity Ratios, ROCE' },
+      { code: 'BM3.6', name: 'BM3.6 – Efficiency Ratio Analysis', desc: 'Stock Turnover, Debtor Days, Creditor Days, Asset Turnover' },
+      { code: 'BM3.7', name: 'BM3.7 – Cash Flow', desc: 'Cash Flow Forecasts, Cash Flow Statements, Liquidity Problems' },
+      { code: 'BM3.8', name: 'BM3.8 – Investment Appraisal', desc: 'Payback Period, Average Rate of Return, Net Present Value' },
+      { code: 'BM3.9', name: 'BM3.9 – Budgets', desc: 'Budgeting, Variance Analysis, Budgetary Control' }
+    ] },
+    { code: 'BM4', kicker: 'Unit 4', title: 'Marketing', subs: [
+      { code: 'BM4.1', name: 'BM4.1 – Introduction to Marketing', desc: 'Marketing, Marketing Objectives, Market Segmentation, Niche and Mass Markets' },
+      { code: 'BM4.2', name: 'BM4.2 – Marketing Planning', desc: 'Marketing Plan, Marketing Strategy, Market Analysis' },
+      { code: 'BM4.3', name: 'BM4.3 – Sales Forecasting', desc: 'Sales Forecasting, Time Series, Extrapolation, Confidence Intervals' },
+      { code: 'BM4.4', name: 'BM4.4 – Market Research', desc: 'Primary and Secondary Research, Qualitative and Quantitative Data, Sampling' },
+      { code: 'BM4.5', name: 'BM4.5 – The Seven Ps of the Marketing Mix', desc: 'Product, Price, Place, Promotion, People, Process, Physical Evidence' },
+      { code: 'BM4.6', name: 'BM4.6 – International Marketing', desc: 'Global Marketing, International Markets, Glocalisation' }
+    ] },
+    { code: 'BM5', kicker: 'Unit 5', title: 'Operations Management', subs: [
+      { code: 'BM5.1', name: 'BM5.1 – Introduction to Operations Management', desc: 'Operations, Operations Objectives, Quality, Value Adding' },
+      { code: 'BM5.2', name: 'BM5.2 – Operations Methods', desc: 'Job Production, Batch Production, Mass Production, Mass Customisation, Kaizen' },
+      { code: 'BM5.3', name: 'BM5.3 – Lean Production and Quality Management', desc: 'Lean Production, JIT, Kaizen, Quality Control, Quality Assurance, TQM' },
+      { code: 'BM5.4', name: 'BM5.4 – Location', desc: 'Factors Influencing Location, Location Decisions, Offshoring, Nearshoring' },
+      { code: 'BM5.5', name: 'BM5.5 – Break-Even Analysis', desc: 'Break-through Analysis, Contribution, Margin of Safety' },
+      { code: 'BM5.6', name: 'BM5.6 – Production Planning', desc: 'Production Planning, Capacity Utilisation, Productivity, Inventory Control' },
+      { code: 'BM5.7', name: 'BM5.7 – Crisis Management and Contingency Planning', desc: 'Crisis Management, Contingency Planning, Risk Management' },
+      { code: 'BM5.8', name: 'BM5.8 – Research and Development', desc: 'R&D, Innovation, Patents, Product Development' },
+      { code: 'BM5.9', name: 'BM5.9 – Management Information Systems', desc: 'Management Information Systems, Data, Information, IT Systems' }
+    ] },
+    { code: 'BM6', kicker: 'Unit 6', title: 'Business Management Toolkit', subs: [
+      { code: 'BM6.1', name: 'BM6.1 – SWOT Analysis', desc: 'Strengths, Weaknesses, Opportunities, Threats' },
+      { code: 'BM6.2', name: 'BM6.2 – Ansoff Matrix', desc: 'Market Penetration, Product Development, Market Development, Diversification' },
+      { code: 'BM6.3', name: 'BM6.3 – STEEPLE Analysis', desc: 'Social, Technological, Economic, Environmental, Political, Legal, Ethical' },
+      { code: 'BM6.4', name: 'BM6.4 – Boston Consultancy Group Matrix', desc: 'Stars, Cash Cows, Question Marks, Dogs' },
+      { code: 'BM6.5', name: 'BM6.5 – Business Plan', desc: 'Business Plan, Components, Purposes, Evaluation' },
+      { code: 'BM6.6', name: 'BM6.6 – Decision Trees', desc: 'Decision Trees, Expected Values, Probabilities, Risk' },
+      { code: 'BM6.7', name: 'BM6.7 – Descriptive Statistics', desc: 'Mean, Median, Mode, Standard Deviation, Quartiles, Spread' },
+      { code: 'BM6.8', name: 'BM6.8 – Circular Business Models', desc: 'Circular Economy, Recycling, Reuse, Sustainable Business Models' },
+      { code: 'BM6.9', name: 'BM6.9 – Gantt Charts', desc: 'Gantt Charts, Scheduling, Project Management' },
+      { code: 'BM6.10', name: 'BM6.10 – Porters Generic Strategies', desc: 'Cost Leadership, Differentiation, Focus Strategy' },
+      { code: 'BM6.11', name: 'BM6.11 – Hofstedes Cultural Dimensions', desc: 'Power Distance, Individualism, Masculinity, Uncertainty Avoidance, Long-term Orientation' },
+      { code: 'BM6.12', name: 'BM6.12 – Force Field Analysis', desc: 'Driving Forces, Restraining Forces, Change Management' },
+      { code: 'BM6.13', name: 'BM6.13 – Critical Path Analysis', desc: 'Network Diagrams, Critical Path, Float, Earliest and Latest Times' },
+      { code: 'BM6.14', name: 'BM6.14 – Contribution', desc: 'Contribution per Unit, Total Contribution, Break-even Analysis' },
+      { code: 'BM6.15', name: 'BM6.15 – Simple Linear Regression', desc: 'Regression Line, Correlation, Extrapolation' }
+    ] }
+  ];
+
+  var SUBJ_OUTLINES = { '物理': PHYS_OUTLINE, '商业管理': BUSINESS_OUTLINE, '化学': CHEM_OUTLINE, '数学 AA': MATH_AA_OUTLINE, '数学 AI': MATH_AI_OUTLINE };
+  var SUBJ_CRUMBS = { '物理': 'IB Physics · 物理', '商业管理': 'IB Business Management · 商业管理', '化学': 'IB Chemistry · 化学', '数学 AA': 'IB Mathematics AA · 数学 AA', '数学 AI': 'IB Mathematics AI · 数学 AI' };
+  function curOutline() { return SUBJ_OUTLINES[(state.browse && state.browse.subject) || '物理'] || PHYS_OUTLINE; }
+  function curSubject() { return (state.browse && state.browse.subject) || '物理'; }
+  function subjectCrumb() { return SUBJ_CRUMBS[curSubject()] || 'IB'; }
+
+  var HL_ONLY_CODES = {"物理":["A.5","B.4"],"化学":["R1.4"],"数学 AA":["AA1.5","AA1.6","AA1.7","AA1.9","AA1.10","AA1.11","AA2.5","AA2.6","AA3.6","AA3.7","AA4.5","AA5.4","AA5.5","AA5.6","AA6.2","AA6.6","AA6.7"],"数学 AI":["AI1.4","AI1.5","AI3.2","AI3.3","AI3.5","AI3.6","AI3.7","AI4.6","AI4.7","AI4.8","AI5.3","AI5.6","AI6.4","AI6.5","AI6.6","AI6.7","AI6.8","AI7.6","AI7.8"],"商业管理":["BM2.5","BM2.7","BM3.6","BM3.9","BM4.3","BM4.6","BM5.3","BM5.6","BM5.7","BM5.8","BM5.9","BM6.9","BM6.10","BM6.11","BM6.12","BM6.13","BM6.14","BM6.15"]};
+  (function markHlOnly() {
+    Object.keys(HL_ONLY_CODES).forEach(function (subj) {
+      var O = SUBJ_OUTLINES[subj] || [];
+      O.forEach(function (th) { th.subs.forEach(function (s) { if (HL_ONLY_CODES[subj].indexOf(s.code) >= 0) s.hlOnly = true; }); });
+    });
+  })();
+
+  function physDifficulty(it) { var d = Number(it.difficulty || 0); if (d <= 2) return '易'; if (d === 3) return '中'; return '难'; }
+  function physDots(n) { var s = '', d = Math.max(0, Math.min(5, Number(n) || 0)); for (var i = 1; i <= 5; i++) s += '<span class="bw-dot' + (i <= d ? ' on' : '') + '">●</span>'; return s; }
+  function physFilterItems(theme, sub) {
+    return (state.items || []).filter(function (it) {
+      if (it.subject !== curSubject()) return false;
+      var t = it.physTopic || '';
+      if (!theme) return true;
+      if (theme === 'TOOLS') return t === 'TOOLS';
+      if (sub) return t === sub;
+      return t.indexOf(theme + '.') === 0;
+    });
+  }
+  function physThemeOf(code) { var O = curOutline(); for (var i = 0; i < O.length; i++) if (O[i].code === code) return O[i]; return null; }
+  function physSubOf(theme, code) { var th = physThemeOf(theme); if (!th) return null; for (var i = 0; i < th.subs.length; i++) if (th.subs[i].code === code) return th.subs[i]; return null; }
+
+  function physOutlineHTML() {
+    var h = '';
+    curOutline().forEach(function (th) {
+      h += '<section class="bw-theme"><div class="bw-kicker">' + esc(th.kicker) + '</div><h2 class="bw-title">' + esc(th.title) + '</h2><div class="bw-grid">';
+      h += '<div class="bw-card"><h3 class="bw-card-t">' + (th.code === 'TOOLS' ? 'All' : th.kicker + ' All') + '</h3><p class="bw-card-d">All questions in ' + esc(th.title) + '</p><div class="bw-foot"><button class="bw-open" data-action="phys-open" data-theme="' + th.code + '" data-sub="">Open Study</button></div></div>';
+      th.subs.forEach(function (s) {
+        h += '<div class="bw-card' + (s.hlOnly ? ' hl' : '') + '"><h3 class="bw-card-t">' + esc(s.name) + (s.hlOnly ? ' <span class="bw-hl">HL ONLY</span>' : '') + '</h3><p class="bw-card-d">' + esc(s.desc) + '</p><div class="bw-foot"><button class="bw-open" data-action="phys-open" data-theme="' + th.code + '" data-sub="' + esc(s.code) + '">Open Study</button></div></div>';
+      });
+      h += '</div></section>';
+    });
+    return h;
+  }
+
+  function physListHTML(b) {
+    var th = physThemeOf(b.theme) || { code: '', title: '' };
+    var sub = b.sub ? physSubOf(b.theme, b.sub) : null;
+    var all = physFilterItems(b.theme, b.sub);
+    var list = all.filter(function (it) {
+      if (b.fType && (it.questionType || '大题') !== b.fType) return false;
+      if (b.fLevel && physDifficulty(it) !== b.fLevel) return false;
+      var mastered = it.status === 'mastered';
+      if (b.fDone === 'done' && !mastered) return false;
+      if (b.fDone === 'todo' && mastered) return false;
+      return true;
+    });
+    var h = '';
+    h += '<div class="bw-listhead"><div class="bw-kicker">' + esc(th.kicker || '') + '</div><h1 class="bw-title">' + esc(sub ? sub.name : (th.title || 'All')) + '</h1><p class="bw-desc">' + esc(sub ? sub.desc : ('All questions in ' + th.title)) + '</p></div>';
+    h += '<div class="bw-filters">';
+    h += '<div class="bw-filter"><span class="bw-flabel">题型</span>';
+    [['', '全部'], ['选择题', '选择题'], ['大题', '大题']].forEach(function (o) { h += '<button class="bw-chip' + ((b.fType || '') === o[0] ? ' on' : '') + '" data-action="phys-filter" data-kind="fType" data-val="' + o[0] + '">' + o[1] + '</button>'; });
+    h += '</div><div class="bw-filter"><span class="bw-flabel">难度</span>';
+    [['', '全部'], ['易', '易'], ['中', '中'], ['难', '难']].forEach(function (o) { h += '<button class="bw-chip' + ((b.fLevel || '') === o[0] ? ' on' : '') + '" data-action="phys-filter" data-kind="fLevel" data-val="' + o[0] + '">' + o[1] + '</button>'; });
+    h += '</div><div class="bw-filter"><span class="bw-flabel">状态</span>';
+    [['', '全部'], ['todo', '未完成'], ['done', '已完成']].forEach(function (o) { h += '<button class="bw-chip' + ((b.fDone || '') === o[0] ? ' on' : '') + '" data-action="phys-filter" data-kind="fDone" data-val="' + o[0] + '">' + o[1] + '</button>'; });
+    h += '</div><span class="bw-count">共 ' + list.length + ' 题</span></div>';
+    if (!list.length) h += '<p class="muted bw-empty">这个筛选条件下还没有题。</p>';
+    h += list.map(function (it, i) {
+      var tab = (state.physOpen || {})[it.id] || '';
+      return physQuestionBlock(it, i + 1, tab);
+    }).join('');
+    return h;
+  }
+
+  function physMSHTML(it) {
+    var h = '';
+    if (it.answer) h += '<p class="bw-msans"><b>Answer: ' + esc(it.answer) + '</b></p>';
+    if (it.correctAnswer) h += '<div class="bw-ms">' + renderMathText(it.correctAnswer) + '</div>';
+    var ms = it.markScheme;
+    if (Array.isArray(ms) && ms.length) h += '<div class="bw-ms">' + ms.map(function (x) { return renderMathText(String(x)); }).join('<br>') + '</div>';
+    else if (typeof ms === 'string' && ms.trim()) h += '<div class="bw-ms">' + renderMathText(ms) + '</div>';
+    if (!h) h = '<p class="muted">暂无标准答案 / Mark Scheme</p>';
+    return h;
+  }
+
+  function physAnswerHTML(it, parts) {
+    var h = '<div class="bw-answers">';
+    if (!parts.length) {
+      h += '<div class="bw-part"><div class="bw-blank big" contenteditable="true" data-part="main" data-item="' + esc(it.id) + '" data-ph="在这里写答案…"></div><div class="bw-btools"><button type="button" class="bw-btool" data-action="phys-formula" data-id="' + esc(it.id) + '" data-part="main">∑ 公式</button></div></div>';
+    } else {
+      parts.forEach(function (p) {
+        var key = it.id + '|' + p.label;
+        var draft = (state.physDrafts || {})[key] || '';
+        h += '<div class="bw-part"><div class="bw-part-text"><b>(' + esc(p.label) + ')</b> ' + renderMathText(p.body) + '</div>' +
+          '<div class="bw-blank" contenteditable="true" data-part="' + esc(p.label) + '" data-item="' + esc(it.id) + '" data-ph="第 (' + esc(p.label) + ') 小题 · 在这里写答案">' + draft + '</div>' +
+          '<div class="bw-btools"><button type="button" class="bw-btool" data-action="phys-formula" data-id="' + esc(it.id) + '" data-part="' + esc(p.label) + '">∑ 公式</button></div></div>';
+      });
+    }
+    h += '<div class="bw-submitrow"><button class="btn primary" data-action="phys-submit" data-id="' + esc(it.id) + '">提交 · AI 批改</button><span class="muted">每小问一个空 · 可写文字/公式</span></div></div>';
+    return h;
+  }
+
+  function physQuestionBlock(it, qno, rTab) {
+    var isMCQ = it.questionType === '选择题';
+    var stem = it.question || '';
+    var parts = [];
+    if (!isMCQ) { parts = questionParts(it.question); }
+    else if (it.mcqStem) stem = it.mcqStem;
+    var h = '<div class="bw-qblock" data-id="' + esc(it.id) + '">';
+    h += '<div class="bw-qhead"><h1>Question ' + esc(String(qno || '')) + '</h1></div>';
+    h += '<div class="bw-detail"><div class="bw-main">';
+    h += '<div class="bw-metarow"><span class="bw-tagtype">' + esc(it.questionType || '大题') + '</span><span class="bw-diff">' + physDifficulty(it) + ' ' + physDots(it.difficulty) + '</span></div>';
+    h += '<div class="bw-stem">' + renderMathText(stem) + '</div>' + thumbsHTML(it);
+    if (isMCQ) {
+      var opts = it.options || [];
+      var chosen = (state.physChosen || {})[it.id] || '';
+      h += '<div class="bw-optlist">' + opts.map(function (o) { return '<div class="bw-optrow"><b>' + esc(o.key) + '.</b><span>' + renderMathText(o.text) + '</span></div>'; }).join('') + '</div>';
+      h += '<div class="bw-mcq"><div class="bw-mcq-label">Choose an answer</div><div class="bw-opts">';
+      opts.forEach(function (o) {
+        var cls = 'bw-opt';
+        if (chosen === o.key) cls += ' chosen';
+        if (chosen && it.answer) { if (o.key === it.answer) cls += ' correct'; else if (o.key === chosen) cls += ' wrong'; }
+        h += '<button type="button" class="' + cls + '" data-action="phys-choose" data-key="' + esc(o.key) + '" data-id="' + esc(it.id) + '"><b>' + esc(o.key) + '</b></button>';
+      });
+      h += '</div>';
+      if (chosen && it.answer) h += '<div class="bw-mcq-result">' + (chosen === it.answer ? '✅ 回答正确' : '❌ 回答错误，正确答案是 ' + esc(it.answer)) + '</div>';
+      h += '</div></div>';
+      h += '<aside class="bw-side"><div class="bw-sidetitle">📄 Mark Scheme</div><div class="bw-sidebody">' + physMSHTML(it) + '</div></aside>';
+    } else {
+      h += '</div><aside class="bw-side"><div class="bw-sidebtns">' +
+        '<button class="bw-sidebtn' + (rTab === 'ms' ? ' on' : '') + '" data-action="phys-tab" data-tab="ms" data-id="' + esc(it.id) + '">📄 Mark Scheme</button>' +
+        '<button class="bw-sidebtn" data-action="phys-answer-open" data-id="' + esc(it.id) + '" data-qno="' + esc(String(qno || '')) + '">✍️ 答题区</button>' +
+        '</div><div class="bw-sidebody">' + (rTab === 'ms' ? physMSHTML(it) : '<p class="muted">点上面的「Mark Scheme」看答案，或点「答题区」开始作答。</p>') + '</div></aside>';
+    }
+    h += '</div></div>';
+    return h;
+  }
+
+  function physInsertFormula(blankEl) {
+    if (!blankEl) return;
+    var field = makeMathField();
+    field.setAttribute('tabindex', '0');
+    var wrap = document.createElement('span');
+    wrap.className = 'mf-wrap';
+    wrap.setAttribute('contenteditable', 'false');
+    wrap.appendChild(field);
+    blankEl.appendChild(wrap);
+    try { field.focus(); } catch (e) {}
+    state.lastMathField = field;
+    state.physDrafts = state.physDrafts || {};
+    state.physDrafts[(blankEl.getAttribute('data-item') || '') + '|' + (blankEl.getAttribute('data-part') || '')] = blankEl.innerHTML;
+    showFormulaDock();
+  }
+
+  function physDetailHTML(b) {
+    var it = byId(state.items || [], 'id', b.qid);
+    if (!it) return '<div class="bw-top"><button class="btn" data-action="browse-home">← 返回</button></div><p class="muted">题目不存在（可能已删除）</p>';
+    var h = '<div class="bw-top"><button class="btn" data-action="phys-back-list">← 返回题目列表</button><span class="bw-crumb">' + esc(subjectCrumb()) + '</span></div>';
+    h += physQuestionBlock(it, b.qno, (state.physOpen || {})[b.qid] || b.rTab || '');
+    return h;
+  }
+
+  function renderCrumb() {
+    var el = $('#crumb'); if (!el) return;
+    if (!state.browse) state.browse = { subject: '物理', stage: 'outline' };
+    el.classList.remove('hidden');
+    var subj = state.browse.subject || '物理';
+    var O = curOutline();
+    var theme = state.browse.stage === 'list' ? (state.browse.theme || '') : '';
+    var sub = state.browse.sub || '';
+    var subjects = Object.keys(SUBJ_OUTLINES);
+    var th = null; O.forEach(function (t) { if (t.code === theme) th = t; });
+    var h = '<button class="crumb-home" data-action="browse-home" title="首页">⌂</button><span class="crumb-sep">/</span>';
+    h += '<span class="crumb-pill"><select id="crumb-subject">' + subjects.map(function (s) { return '<option value="' + esc(s) + '"' + (s === subj ? ' selected' : '') + '>' + esc(SUBJ_CRUMBS[s] || s) + '</option>'; }).join('') + '</select></span>';
+    h += '<span class="crumb-sep">/</span><span class="crumb-pill"><select id="crumb-theme"><option value="">' + (theme ? '— 切换主题 —' : '▾ 选择主题') + '</option>';
+    O.forEach(function (t) { h += '<option value="' + esc(t.code) + '"' + (t.code === theme ? ' selected' : '') + '>' + esc(t.kicker + ' · ' + t.title) + '</option>'; });
+    h += '</select></span>';
+    h += '<span class="crumb-sep">/</span><span class="crumb-pill"><select id="crumb-sub"' + (theme ? '' : ' disabled') + '><option value="">' + (sub ? '全部子主题' : '▾ 选择子主题') + '</option>';
+    if (th) th.subs.forEach(function (s) { h += '<option value="' + esc(s.code) + '"' + (s.code === sub ? ' selected' : '') + '>' + esc(s.name) + '</option>'; });
+    h += '</select></span>';
+    el.innerHTML = h;
+    var sels = el.querySelectorAll('select');
+    var ss = sels[0], ts = sels[1], us = sels[2];
+    if (ss) ss.addEventListener('change', function () { state.browse = { subject: ss.value, stage: 'outline' }; state.physOpen = {}; if (state.tab !== 'browse') showTab('browse'); else renderCurrent(); });
+    if (ts) ts.addEventListener('change', function () { state.browse.theme = ts.value; state.browse.sub = ''; state.browse.stage = ts.value ? 'list' : 'outline'; state.browse.fType = ''; state.browse.fLevel = ''; state.browse.fDone = ''; if (state.tab !== 'browse') showTab('browse'); else renderCurrent(); });
+    if (us) us.addEventListener('change', function () { state.browse.sub = us.value; state.browse.stage = 'list'; if (state.tab !== 'browse') showTab('browse'); else renderCurrent(); });
+  }
+
+  function closePhysAnswerModal() { var m = $('#phys-answer-modal'); if (m) m.classList.add('hidden'); document.body.style.overflow = ''; document.body.classList.remove('phys-modal-open'); }
+  function openPhysAnswerModal(itId, qno) {
+    var it = byId(state.items || [], 'id', itId); if (!it) return;
+    var modal = $('#phys-answer-modal'); if (!modal) return;
+    var left = $('#phys-answer-left'), right = $('#phys-answer-right'), title = $('#phys-answer-title');
+    var isMCQ = it.questionType === '选择题';
+    var stem = it.question || '';
+    if (isMCQ && it.mcqStem) stem = it.mcqStem;
+    var parts = isMCQ ? [] : questionParts(it.question);
+    if (title) title.textContent = 'Question ' + (qno || '') + ' · 答题区';
+    left.innerHTML = '<div class="bw-metarow"><span class="bw-tagtype">' + esc(it.questionType || '大题') + '</span><span class="bw-diff">' + physDifficulty(it) + ' ' + physDots(it.difficulty) + '</span></div>' +
+      '<div class="bw-stem">' + renderMathText(stem) + '</div>' + thumbsHTML(it);
+    right.innerHTML = '<h3 class="pmodal-h3">✍️ 答题区</h3>' + physAnswerHTML(it, parts);
+    try { hydrateImages(left); } catch (e) {}
+    modal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    document.body.classList.add('phys-modal-open');
+  }
+  function renderBrowse() {
+    var root = $('#browse-root'); if (!root) return;
+    var b = state.browse || {};
+    if (b.stage === 'detail') root.innerHTML = physDetailHTML(b);
+    else if (b.stage === 'list') root.innerHTML = physListHTML(b);
+    else root.innerHTML = physOutlineHTML();
+    try { hydrateImages(root); } catch (e) {}
+    renderCrumb();
+  }
+
+  function physSubmit(itId) {
+    var it = byId(state.items || [], 'id', itId); if (!it) return;
+    var boxes = $('.bw-blank').filter(function (b) { return b.getAttribute('data-item') === itId; });
+    var text = boxes.map(function (b) { var v = readAnswerValue(b).trim(); return v ? ('(' + b.getAttribute('data-part') + ') ' + v) : ''; }).filter(Boolean).join('\n');
+    if (!text) { toast('先写答案再提交', 'err'); return; }
+    var sub = { id: uid(), questionId: it.id, subject: it.subject, questionText: it.question || '', answerText: text, answerImageIds: [], studentName: state.me ? state.me.displayName : '我', status: 'pending', grade: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    DataStore.put('submissions', sub).then(function (saved) {
+      sub = saved || sub;
+      state.submissions = (state.submissions || []).filter(function (x) { return x.id !== sub.id; }).concat([sub]);
+      toast('已提交，AI 批改中…', 'ok');
+      if (canAutoGrade()) gradeNow(sub.id); else toast('已提交', 'ok');
+    }).catch(function (e) { toast('提交失败：' + (e && e.message ? e.message : e), 'err'); });
+  }
+
+  document.addEventListener('click', function (e) { var m = document.getElementById('phys-answer-modal'); if (m && !m.classList.contains('hidden') && e.target === m) { m.classList.add('hidden'); document.body.style.overflow = ''; document.body.classList.remove('phys-modal-open'); } });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { var m = document.getElementById('phys-answer-modal'); if (m && !m.classList.contains('hidden')) { m.classList.add('hidden'); document.body.style.overflow = ''; document.body.classList.remove('phys-modal-open'); } } });
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (!t || !t.classList || !t.classList.contains('bw-blank')) return;
+    state.physDrafts = state.physDrafts || {};
+    state.physDrafts[(t.getAttribute('data-item') || '') + '|' + (t.getAttribute('data-part') || '')] = t.innerHTML;
+  });
+
   function renderCurrent() {
-    if (state.tab === 'items') renderItems();
+    if (state.tab === 'home') renderHome();
+    else if (state.tab === 'browse') renderBrowse();
+    else if (state.tab === 'items') renderItems();
     else if (state.tab === 'answers') renderAnswers();
     else if (state.tab === 'topics') renderTopics();
     else if (state.tab === 'scheme') renderScheme();
     else if (state.tab === 'inbox') renderInbox();
     else if (state.tab === 'review') { refreshReviewCounts(); renderReviewStage(); }
     else if (state.tab === 'stats') renderStats();
-    else if (state.tab === 'settings') { loadGradeConfig(); setTimeout(renderAdminUsers, 300); }
+    else if (state.tab === 'settings') { loadGradeConfig(); setTimeout(renderAdminUsers, 300); setTimeout(renderBannedDevices, 500); }
+    try { renderCrumb(); } catch (e) {}
   }
 
   // ======================= 错题列表 =======================
@@ -2941,7 +3559,11 @@
     function next() {
       if (i >= todo.length) {
         toast('分类完成：' + done + ' / ' + todo.length, 'ok');
-        bootData().then(function () {
+        // 先确保设备指纹已生成（老用户也要上报机器码）
+  if (typeof Cloud !== 'undefined' && Cloud.getDeviceId) {
+    try { Cloud.getDeviceId(); } catch (e) {}
+  }
+  bootData().then(function () {
     startAutoSync(); renderCurrent(); });
         return;
       }
@@ -3140,7 +3762,7 @@
         if (data && data.me) state.me = data.me;
         applyCollections(data || {});
         var after = (state.items || []).map(function (x) { return x.id + ':' + (x.updatedAt || ''); }).join('|');
-        if (after !== before) { buildFilters(); renderCurrent(); }
+        if (after !== before) { rebuildFilters(); renderCurrent(); }
       }).catch(function () {});
     }, 15000);
   }
@@ -3242,6 +3864,26 @@
   }
 
   // ---------- 账号管理 ----------
+  function renderBannedDevices() {
+    if (!state.cloud || !state.me || state.me.role !== 'admin') return;
+    var box = $('#banned-list');
+    var st = $('#banned-status');
+    if (!box) return;
+    if (st) st.textContent = '加载中…';
+    Cloud.listBannedDevices().then(function (list) {
+      list = list || [];
+      if (st) st.textContent = '共 ' + list.length + ' 台设备被封';
+      if (!list.length) { box.innerHTML = '<p class="muted">暂无封禁设备</p>'; return; }
+      box.innerHTML = '<table class="admin-users"><thead><tr><th>设备码</th><th>账号</th><th>封禁时间</th><th>操作</th></tr></thead><tbody>' +
+        list.map(function (d) {
+          return '<tr><td><code>' + esc(d.id) + '</code></td><td>' + esc(d.username || '') + '</td><td>' + esc(String(d.at || '').slice(0, 19).replace('T', ' ')) + '</td>' +
+            '<td><button class="link" data-action="unban-device" data-device="' + esc(d.id) + '">解封</button></td></tr>';
+        }).join('') + '</tbody></table>';
+    }).catch(function (e) {
+      if (st) st.textContent = '加载失败：' + (e && e.message ? e.message : e);
+    });
+  }
+
   function renderAdminUsers() {
     if (!state.cloud || !state.me || state.me.role !== 'admin') return;
     var box = $('#admin-user-list');
@@ -3251,18 +3893,20 @@
     Cloud.listUsers().then(function (users) {
       var list = users || [];
       if (st) st.textContent = '共 ' + list.length + ' 个账号';
-      box.innerHTML = '<table class="admin-users"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>注册时间</th><th>操作</th></tr></thead><tbody>' +
+      box.innerHTML = '<table class="admin-users"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>设备</th><th>注册时间</th><th>操作</th></tr></thead><tbody>' +
         list.map(function (u) {
           var created = u.createdAt ? String(u.createdAt).slice(0, 10) : '-';
-          return '<tr><td>' + esc(u.displayName || u.username) + (u.displayName && u.displayName !== u.username ? '<span class="muted"> (' + esc(u.username) + ')</span>' : '') + '</td>' +
+          var isMe = (state.me && u.id === state.me.id);
+          return '<tr><td>' + esc(u.displayName || u.username) + (isMe ? ' <span class="badge topic">我</span>' : '') + (u.displayName && u.displayName !== u.username ? '<span class="muted"> (' + esc(u.username) + ')</span>' : '') + '</td>' +
             '<td>' + (u.role === 'admin' ? '管理员' : '学生') + '</td>' +
-            '<td>' + (u.disabled ? '<span class="badge cause">已停用</span>' : '<span class="badge topic">正常</span>') + '</td>' +
+            '<td>' + (u.disabled ? '<span class="badge cause">已封号</span>' : '<span class="badge topic">正常</span>') + '</td>' +
+            '<td>' + (u.deviceCount ? (u.deviceCount + ' 台') : '<span class="muted">未记录</span>') + '</td>' +
             '<td>' + esc(created) + '</td>' +
             '<td class="admin-user-ops">' +
               '<button class="link" data-action="admin-user-rename" data-id="' + esc(u.id) + '" data-name="' + esc(u.displayName || '') + '">改名</button>' +
               '<button class="link" data-action="admin-user-rename-login" data-id="' + esc(u.id) + '" data-username="' + esc(u.username || '') + '">改登录名</button>' +
               '<button class="link" data-action="admin-user-role" data-id="' + esc(u.id) + '" data-role="' + (u.role === 'admin' ? 'student' : 'admin') + '">' + (u.role === 'admin' ? '取消管理员' : '设为管理员') + '</button>' +
-              '<button class="link ' + (u.disabled ? '' : 'danger') + '" data-action="admin-user-toggle" data-id="' + esc(u.id) + '" data-disabled="' + (u.disabled ? '0' : '1') + '">' + (u.disabled ? '启用' : '停用') + '</button>' +
+              (isMe ? '' : '<button class="link ' + (u.disabled ? '' : 'danger') + '" data-action="admin-user-ban" data-id="' + esc(u.id) + '" data-ban="' + (u.disabled ? '0' : '1') + '">' + (u.disabled ? '解封' : '封号（含设备）') + '</button>') +
             '</td></tr>';
         }).join('') + '</tbody></table>';
     }).catch(function (e) {
@@ -3940,7 +4584,59 @@
       var action = el.getAttribute('data-action');
       var id = el.getAttribute('data-id');
 
+      if (action === 'browse-home') { showTab('home'); return; }
+      if (action === 'phys-back-outline') { state.browse.stage = 'outline'; renderBrowse(); window.scrollTo(0, 0); return; }
+      if (action === 'phys-open') {
+        state.browse = { subject: curSubject(), stage: 'list', theme: el.getAttribute('data-theme') || '', sub: el.getAttribute('data-sub') || '', fType: '', fLevel: '', fDone: '' };
+        renderBrowse(); window.scrollTo(0, 0); return;
+      }
+      if (action === 'phys-filter') {
+        if (state.browse) { state.browse[el.getAttribute('data-kind')] = el.getAttribute('data-val') || ''; }
+        renderBrowse(); return;
+      }
+      if (action === 'phys-q') {
+        state.browse.stage = 'detail';
+        state.browse.qid = id;
+        state.browse.qno = el.getAttribute('data-qno') || '';
+        state.browse.rTab = '';
+        renderBrowse(); window.scrollTo(0, 0); return;
+      }
+      if (action === 'phys-back-list') { state.browse.stage = 'list'; renderBrowse(); return; }
+      if (action === 'phys-tab') {
+        var __rt = el.getAttribute('data-tab');
+        var __qid = el.getAttribute('data-id') || (state.browse && state.browse.qid) || '';
+        state.physOpen = state.physOpen || {};
+        state.physOpen[__qid] = (state.physOpen[__qid] === __rt) ? '' : __rt;
+        renderBrowse(); return;
+      }
+      if (action === 'phys-choose') {
+        state.physChosen = state.physChosen || {};
+        state.physChosen[el.getAttribute('data-id') || state.browse.qid] = el.getAttribute('data-key');
+        renderBrowse(); return;
+      }
+      if (action === 'phys-submit') { physSubmit(el.getAttribute('data-id') || state.browse.qid); return; }
+      if (action === 'phys-answer-open') { openPhysAnswerModal(el.getAttribute('data-id') || state.browse.qid, el.getAttribute('data-qno')); return; }
+      if (action === 'phys-answer-close') { closePhysAnswerModal(); return; }
+      if (action === 'phys-formula') { var __bid = el.getAttribute('data-id'), __bpart = el.getAttribute('data-part') || 'main'; var __blank = document.querySelector('.bw-blank[data-item="' + __bid + '"][data-part="' + __bpart + '"]'); if (__blank) physInsertFormula(__blank); return; }
+      if (action === 'toggle-user-menu') { var __m = $('#user-menu'); if (__m) __m.classList.toggle('hidden'); return; }
       if (action === 'tab') { showTab(el.getAttribute('data-tab')); return; }
+      if (action === 'home-toggle') {
+        var gid = el.getAttribute('data-group');
+        state.homeOpen = state.homeOpen || {};
+        state.homeOpen[gid] = !state.homeOpen[gid];
+        renderHome();
+        return;
+      }
+      if (action === 'home-all') { state.filters.subject = ''; showTab('items'); rebuildFilters(); renderItems(); return; }
+      if (action === 'home-subject') {
+        var __subj = el.getAttribute('data-subject') || '';
+        if (SUBJ_OUTLINES[__subj]) { state.browse = { subject: __subj, stage: 'outline' }; showTab('browse'); return; }
+        state.filters.subject = __subj;
+        showTab('items');
+        rebuildFilters();
+        renderItems();
+        return;
+      }
       if (action === 'clear-filters') { clearFilters(); return; }
       if (action === 'new-item') { openEditor(null); return; }
       if (action === 'edit-item') { openEditor(id); return; }
@@ -3986,6 +4682,38 @@
       }
       if (action === 'admin-user-role') {
         Cloud.updateUser(id, { role: el.getAttribute('data-role') }).then(function () { renderAdminUsers(); toast('已更新角色', 'ok'); }).catch(function (e) { toast('失败：' + (e && e.message ? e.message : e), 'err'); });
+        return;
+      }
+      if (action === 'admin-user-ban') {
+        var isBan = el.getAttribute('data-ban') === '1';
+        if (isBan && !confirm('封号会同时封掉该账号的设备指纹，同设备无法再注册/登录。确定？')) return;
+        Cloud.updateUser(id, isBan ? { ban: true } : { unban: true }).then(function (res) {
+          renderAdminUsers(); renderBannedDevices();
+          if (!isBan) { toast('已解封', 'ok'); return; }
+          var bc = res && res.bannedDevices;
+          var dc = res && res.deviceCount;
+          if (bc) toast('已封号，并封禁 ' + bc + ' 台设备', 'ok');
+          else if (!dc) toast('已封号；该账号还没记录过设备（等它再访问一次网站后再封，或手动填设备码）', 'err');
+          else toast('已封号（设备之前已封）', 'ok');
+        }).catch(function (e) { toast('失败：' + (e && e.message ? e.message : e), 'err'); });
+        return;
+      }
+      if (action === 'ban-device-manual') {
+        var dv = ($('#ban-device-input') || {}).value;
+        dv = (dv || '').trim();
+        if (!dv) { toast('请输入设备码', 'err'); return; }
+        req && null;
+        Cloud.listBannedDevices().then(function () { return null; });
+        fetch('/api/banned-devices', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Cuoti-Path': '/api/banned-devices' }, body: JSON.stringify({ deviceId: dv }) })
+          .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+          .then(function () { if ($('#ban-device-input')) $('#ban-device-input').value = ''; renderBannedDevices(); toast('设备已封禁', 'ok'); })
+          .catch(function (e) { toast('失败：' + (e && e.message ? e.message : e), 'err'); });
+        return;
+      }
+      if (action === 'banned-refresh') { renderBannedDevices(); return; }
+      if (action === 'unban-device') {
+        var dev = el.getAttribute('data-device');
+        Cloud.unbanDevice(dev).then(function () { renderBannedDevices(); toast('设备已解封', 'ok'); }).catch(function (e) { toast('失败：' + (e && e.message ? e.message : e), 'err'); });
         return;
       }
       if (action === 'admin-user-toggle') {
@@ -4162,7 +4890,11 @@
       }
       if (action === 'clear-all') { clearAll(); return; }
       if (action === 'refresh') {
-        bootData().then(function () {
+        // 先确保设备指纹已生成（老用户也要上报机器码）
+  if (typeof Cloud !== 'undefined' && Cloud.getDeviceId) {
+    try { Cloud.getDeviceId(); } catch (e) {}
+  }
+  bootData().then(function () {
     startAutoSync();
           rebuildFilters();
           renderCurrent();

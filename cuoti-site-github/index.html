@@ -22,7 +22,8 @@
     </div>
   </div>
   <nav class="tabs" id="tabs">
-    <button class="tab active" data-action="tab" data-tab="items">错题本</button>
+    <button class="tab active" data-action="tab" data-tab="home">首页</button>
+    <button class="tab" data-action="tab" data-tab="items">错题本</button>
     <button class="tab" data-action="tab" data-tab="answers">作答 / 批改</button>
     <button class="tab" data-action="tab" data-tab="topics">知识点</button>
     <button class="tab" data-action="tab" data-tab="scheme">Mark Scheme</button>
@@ -31,17 +32,48 @@
     <button class="tab" data-action="tab" data-tab="stats">统计</button>
     <button class="tab" data-action="tab" data-tab="settings">设置</button>
   </nav>
+  <div id="crumb" class="crumb hidden"></div>
   <div id="user-area" class="user-area hidden">
-    <span id="user-name" class="user-name"></span>
-    <button class="link" data-action="refresh">刷新</button>
-    <button class="link" data-action="logout">退出</button>
+    <button class="user-avatar" id="user-avatar" data-action="toggle-user-menu" title="账户">👤</button>
+    <div id="user-menu" class="user-menu hidden">
+      <span id="user-name" class="user-name"></span>
+      <button data-action="tab" data-tab="home">🏠 首页</button>
+      <button data-action="tab" data-tab="items">📚 错题本</button>
+      <button data-action="tab" data-tab="answers">✍️ 作答 / 批改</button>
+      <button data-action="tab" data-tab="topics">🧩 知识点</button>
+      <button data-action="tab" data-tab="scheme">📄 Mark Scheme</button>
+      <button data-action="tab" data-tab="inbox">📥 收件箱</button>
+      <button data-action="tab" data-tab="review">🔁 复习</button>
+      <button data-action="tab" data-tab="stats">📊 统计</button>
+      <button data-action="tab" data-tab="settings">⚙️ 设置</button>
+      <button data-action="refresh">🔄 刷新</button>
+      <button data-action="logout">🚪 退出</button>
+    </div>
   </div>
 </header>
 
 <main>
 
+  <!-- ============ 首页 ============ -->
+  <section class="panel" id="panel-home">
+    <div class="home-hero">
+      <div>
+        <div class="home-h1">错题站</div>
+        <div class="home-sub">错题 · 知识点 · Mark Scheme · 班级共享题库</div>
+      </div>
+      <div class="home-hero-right">
+        <div class="home-stat"><b id="home-total">0</b> 道错题 · <b id="home-todo">0</b> 道未掌握</div>
+        <button class="btn primary" data-action="home-all">进入全部错题 →</button>
+      </div>
+    </div>
+    <div id="home-groups"></div>
+  </section>
+
+  <!-- ============ 物理：大纲 / 题目列表 / 题目详情 ============ -->
+  <section class="panel hidden" id="panel-browse"><div id="browse-root"></div></section>
+
   <!-- ============ 错题本 ============ -->
-  <section class="panel" id="panel-items">
+  <section class="panel hidden" id="panel-items">
     <div class="toolbar">
       <input id="f-search" class="input search" type="search" placeholder="搜索题干 / 答案 / 知识点 / 笔记…">
       <select id="f-subject" class="select"></select>
@@ -149,6 +181,19 @@
           <button class="btn primary" data-action="reprocess-all">🔄 自动重新识别全部（重裁图形 + 重分类）</button>
           <span id="cfg-status" class="muted">检测中…</span>
         </div>
+      </div>
+      <div class="card pad cloud-admin-only">
+        <h3>封禁设备（机器码）</h3>
+        <p class="muted">被封号的账号会同时封掉它的设备指纹；同设备换号注册/登录会被拒绝。点「解封」可恢复。</p>
+        <div class="btn-row">
+          <button class="btn" data-action="banned-refresh">刷新封禁列表</button>
+          <span id="banned-status" class="muted"></span>
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <input id="ban-device-input" placeholder="手动输入设备码（机器码）" style="flex:1;min-width:220px">
+          <button class="btn" data-action="ban-device-manual">封禁该设备</button>
+        </div>
+        <div id="banned-list" class="admin-user-list"></div>
       </div>
       <div class="card pad cloud-admin-only">
         <h3>账号管理</h3>
@@ -392,5 +437,18 @@
 <link rel="preload" as="script" href="js/mathlive.min.js">
   <script src="js/mathlive.min.js"></script>
   <script src="js/app.js"></script>
+<!-- 答题区弹窗 -->
+<div id="phys-answer-modal" class="pmodal hidden">
+  <div class="pmodal-panel">
+    <div class="pmodal-head">
+      <h2 id="phys-answer-title">答题区</h2>
+      <button class="pmodal-close" data-action="phys-answer-close" title="关闭">✕</button>
+    </div>
+    <div class="pmodal-body">
+      <div class="pmodal-left" id="phys-answer-left"></div>
+      <div class="pmodal-right" id="phys-answer-right"></div>
+    </div>
+  </div>
+</div>
 </body>
 </html>

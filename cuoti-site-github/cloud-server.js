@@ -141,7 +141,12 @@ function hashPassword(password, salt) {
 }
 
 function publicUser(u) {
-  return { id: u.id, username: u.username, displayName: u.displayName, role: u.role, createdAt: u.createdAt };
+  return {
+    id: u.id, username: u.username, displayName: u.displayName, role: u.role, createdAt: u.createdAt,
+    disabled: !!u.disabled,
+    deviceCount: (u.deviceIds || []).length,
+    lastDevice: u.lastDeviceId ? (String(u.lastDeviceId).slice(0, 12) + '…') : ''
+  };
 }
 
 function currentUser(req) {
@@ -662,6 +667,23 @@ async function handleAPI(req, res, pathname, url) {
   // 以下都需要登录
   if (!user) return sendJSON(res, 401, { error: '请先登录' });
 
+  // 一次拿全部启动数据
+  if (pathname === '/api/bootstrap' && req.method === 'GET') {
+    const owns = function (x) { return x.ownerId === user.id; };
+    const subs = (user.role === 'admin') ? db.submissions : db.submissions.filter(owns);
+    const inbox = (user.role === 'admin') ? db.inbox : db.inbox.filter(owns);
+    return sendJSON(res, 200, {
+      ok: true,
+      me: publicUser(user),
+      items: db.items,
+      topics: db.topics,
+      inbox: inbox,
+      submissions: subs,
+      progress: db.progress.filter(function (x) { return x.ownerId === user.id; }),
+      config: { autoGrade: !!db.config.gradeKey, gradeModel: db.config.gradeModel }
+    });
+  }
+
   // 图片上传
   if (pathname === '/api/images/upload' && req.method === 'POST') {
     const id = url.searchParams.get('id') || '';
@@ -1008,6 +1030,31 @@ async function handleAPI(req, res, pathname, url) {
     }
     save();
     return sendJSON(res, 200, publicUser(db.users[idx]));
+  }
+
+  // ---------- 封禁设备 ----------
+  if (pathname === '/api/banned-devices' && req.method === 'GET') {
+    if (user.role !== 'admin') return sendJSON(res, 403, { error: '需要管理员权限' });
+    if (!Array.isArray(db.config.bannedDevices)) db.config.bannedDevices = [];
+    return sendJSON(res, 200, db.config.bannedDevices);
+  }
+  if (pathname === '/api/banned-devices' && req.method === 'POST') {
+    if (user.role !== 'admin') return sendJSON(res, 403, { error: '需要管理员权限' });
+    const b = await readJSON(req);
+    const devId = String(b.deviceId || '').trim();
+    if (!devId) return sendJSON(res, 400, { error: '设备码不能为空' });
+    if (!Array.isArray(db.config.bannedDevices)) db.config.bannedDevices = [];
+    if (!db.config.bannedDevices.some(function (x) { return x.id === devId; })) db.config.bannedDevices.push({ id: devId, username: String(b.username || ''), at: new Date().toISOString() });
+    save();
+    return sendJSON(res, 200, { ok: true, bannedDevices: db.config.bannedDevices.length });
+  }
+  const banM = pathname.match(/^\/api\/banned-devices\/([A-Za-z0-9_-]{3,80})$/);
+  if (banM && req.method === 'DELETE') {
+    if (user.role !== 'admin') return sendJSON(res, 403, { error: '需要管理员权限' });
+    if (!Array.isArray(db.config.bannedDevices)) db.config.bannedDevices = [];
+    db.config.bannedDevices = db.config.bannedDevices.filter(function (d) { return d.id !== banM[1]; });
+    save();
+    return sendJSON(res, 200, { ok: true });
   }
 
   // ---------- 管理端备份 ----------
