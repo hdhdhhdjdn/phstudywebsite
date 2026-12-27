@@ -2431,6 +2431,9 @@
         ((canEdit && state.cloud && typeof Cloud !== 'undefined' && Cloud.health && Cloud.health.autoGrade && ((it.ocrImageIds || []).length || (it.prevImageIds || []).length || (it.imageIds || []).length))
           ? '<button class="link" data-action="recrop-item" data-id="' + esc(it.id) + '">🔄 重裁图形</button>'
           : '') +
+        ((canEdit && (it.imageIds || []).length)
+          ? '<button class="link" data-action="clean-image" data-id="' + esc(it.id) + '">🪄 去底色</button>'
+          : '') +
         ((canEdit && (it.prevImageIds || []).length)
           ? '<button class="link" data-action="restore-image" data-id="' + esc(it.id) + '">↩ 还原原图</button>'
           : '') +
@@ -3170,8 +3173,10 @@
       }).then(function (blob) {
         var newId = uid();
         return DataStore.put('images', { id: newId, blob: blob, type: 'image/jpeg', name: '' }).then(function () {
+          return cleanImageId(newId).then(function (cid) { return cid || newId; });
+        }).then(function (finalId) {
           it.prevImageIds = (it.imageIds || []).slice(); // 备份，便于还原
-          it.imageIds = [newId];
+          it.imageIds = [finalId];
           it.updatedAt = new Date().toISOString();
           return DataStore.put('items', it);
         });
@@ -3438,8 +3443,72 @@
     }).then(function (blob) {
       if (!blob) return null;
       var newId = uid();
-      return DataStore.put('images', { id: newId, blob: blob, type: 'image/jpeg', name: '' }).then(function () { return newId; });
+      return DataStore.put('images', { id: newId, blob: blob, type: 'image/jpeg', name: '' }).then(function () { return newId; })
+        .then(function (id) { return cleanImageId(id).then(function (cid) { return cid || id; }); });
     }).catch(function () { return null; });
+  }
+
+  // 去底色：灰度 + Otsu 阈值 → 白底黑线（保留 / 生成 PNG）
+  function cleanImageId(imgId) {
+    return getImageUrl(imgId).then(function (url) {
+      if (!url) return null;
+      return loadImageEl(url);
+    }).then(function (img) {
+      var w = img.naturalWidth, h = img.naturalHeight;
+      var maxSide = 1800;
+      var scale = Math.min(1, maxSide / Math.max(w, h));
+      var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+      var canvas = document.createElement('canvas');
+      canvas.width = cw; canvas.height = ch;
+      var ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, cw, ch);
+      var im = ctx.getImageData(0, 0, cw, ch), d = im.data;
+      var hist = new Array(256).fill(0);
+      var i, lum;
+      for (i = 0; i < d.length; i += 4) {
+        lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) | 0;
+        hist[lum]++;
+      }
+      var total = cw * ch, sum = 0;
+      for (var t = 0; t < 256; t++) sum += t * hist[t];
+      var sumB = 0, wB = 0, maxVar = 0, threshold = 127;
+      for (var t2 = 0; t2 < 256; t2++) {
+        wB += hist[t2]; if (!wB) continue;
+        var wF = total - wB; if (!wF) break;
+        sumB += t2 * hist[t2];
+        var mB = sumB / wB, mF = (sum - sumB) / wF;
+        var between = wB * wF * (mB - mF) * (mB - mF);
+        if (between > maxVar) { maxVar = between; threshold = t2; }
+      }
+      // 阈值稍微偏白一点，保证浅灰背景变纯白；深色保持黑
+      for (i = 0; i < d.length; i += 4) {
+        lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) | 0;
+        var v = lum > threshold ? 255 : 0;
+        d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
+      }
+      ctx.putImageData(im, 0, 0);
+      return new Promise(function (resolve) { canvas.toBlob(resolve, 'image/png'); });
+    }).then(function (blob) {
+      if (!blob) return null;
+      var newId = uid();
+      return DataStore.put('images', { id: newId, blob: blob, type: 'image/png', name: '' }).then(function () { return newId; });
+    }).catch(function () { return null; });
+  }
+
+  function cleanItemImages(itemId) {
+    var it = byId(state.items, 'id', itemId);
+    if (!it || !(it.imageIds || []).length) { toast('这道题没有图片', 'err'); return; }
+    toast('正在去底色…', 'ok');
+    var oldIds = it.imageIds.slice();
+    Promise.all(oldIds.map(function (id) { return cleanImageId(id); })).then(function (newIds) {
+      if (newIds.some(function (x) { return !x; })) throw new Error('处理失败');
+      it.prevImageIds = (it.prevImageIds || []).concat(oldIds.filter(function (id) { return (it.prevImageIds || []).indexOf(id) < 0; }));
+      it.imageIds = newIds;
+      it.updatedAt = new Date().toISOString();
+      return DataStore.put('items', it);
+    }).then(function () {
+      return bootData().then(function () { renderCurrent(); toast('已去除底色（白底黑线）', 'ok'); });
+    }).catch(function (e) { toast('去底色失败：' + (e && e.message ? e.message : e), 'err'); });
   }
 
   function autoCropFromPages(itemId) {
@@ -4866,6 +4935,7 @@
         return;
       }
       if (action === 'tag-item') { tagItem(id); return; }
+      if (action === 'clean-image') { cleanItemImages(id); return; }
       if (action === 'recrop-item') {
         var rIt = byId(state.items, 'id', id);
         if (!rIt) return;
