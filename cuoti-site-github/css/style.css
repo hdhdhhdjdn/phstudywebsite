@@ -1053,3 +1053,5 @@ main { margin: 0 auto; max-width: 1180px; padding: 14px 28px 90px; }
 body.phys-modal-open .formula-dock { z-index: 300; }
 body.phys-modal-open .pmodal-right { padding-bottom: 46vh; }
 body.phys-modal-open .pmodal-left { padding-bottom: 20px; }
+
+.topbar-new { white-space: nowrap; padding: 7px 14px; font-size: 13px; font-weight: 700; flex: none; }
