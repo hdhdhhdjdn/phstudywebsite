@@ -2766,6 +2766,40 @@ function renderMathText(text) {
     return t.id;
   }
 
+  function pdfPageItemsToText(items) {
+    var its = [];
+    (items || []).forEach(function (it) {
+      if (!it.str || !String(it.str).trim()) return;
+      var tr = it.transform || [1, 0, 0, 1, 0, 0];
+      var sz = Math.abs(tr[3]) || it.height || 10;
+      its.push({ str: it.str, x: tr[4], y: tr[5], size: sz, w: it.width || 0 });
+    });
+    its.sort(function (a, b) { if (Math.abs(a.y - b.y) > 1) return b.y - a.y; return a.x - b.x; });
+    var lines = [];
+    its.forEach(function (t) {
+      var l = lines[lines.length - 1];
+      if (l && Math.abs(t.y - l.y) <= Math.max(t.size, l.size) * 0.8) {
+        l.parts.push(t);
+        if (t.size > l.size) { l.y = t.y; l.size = t.size; }
+      } else {
+        lines.push({ y: t.y, size: t.size, parts: [t] });
+      }
+    });
+    return lines.map(function (l) {
+      l.parts.sort(function (a, b) { return a.x - b.x; });
+      var out = '', prev = null;
+      l.parts.forEach(function (t) {
+        if (prev) {
+          var gap = t.x - (prev.x + prev.w);
+          if (gap > Math.max(2, l.size * 0.22)) out += ' ';
+        }
+        out += t.str;
+        prev = t;
+      });
+      return out.trim();
+    }).join('\n');
+  }
+
   function docFileToText(file) {
     return new Promise(function (resolve, reject) {
       var name = String(file.name || '').toLowerCase();
@@ -2792,14 +2826,7 @@ function renderMathText(text) {
                 p = p.then(function () { return pdf.getPage(pageNo); }).then(function (page) {
                   return page.getTextContent();
                 }).then(function (tc) {
-                  var lines = {};
-                  (tc.items || []).forEach(function (it) {
-                    if (!it.str) return;
-                    var y = Math.round(it.transform[5]);
-                    (lines[y] = lines[y] || []).push(it.str);
-                  });
-                  var keys = Object.keys(lines).map(Number).sort(function (a, b2) { return b2 - a; });
-                  texts.push(keys.map(function (k) { return lines[k].join(' '); }).join('\n'));
+                  texts.push(pdfPageItemsToText(tc.items));
                 });
               })(i);
             }
