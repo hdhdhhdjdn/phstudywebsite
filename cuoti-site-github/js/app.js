@@ -1069,20 +1069,32 @@ function renderMathText(text) {
   function autoDetectQuestionType(it) {
     if (it.questionType) return;
     var q = it.question || '';
-    var re = /(?:^|\s)([A-D])[.．、]\s+/g; var m, ms = [];
-    while ((m = re.exec(q))) ms.push({ key: m[1], start: m.index + (m[0].length - m[0].replace(/^\s+/, '').length), end: re.lastIndex });
-    var found = -1;
-    for (var i = 0; i + 3 < ms.length; i++) if (ms[i].key === 'A' && ms[i+1].key === 'B' && ms[i+2].key === 'C' && ms[i+3].key === 'D') found = i;
-    if (found >= 0) {
-      var seg = ms.slice(found, found + 4);
+    var lines = q.split('\n');
+    var marks = [];
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      var m = ln.match(/^\s*\(?([A-D])\)?\s*[.．、)）]\s*(.*)$/);
+      if (!m) m = ln.match(/^\s*([A-D])\s{2,}(.*)$/);
+      if (!m) m = ln.match(/^\s*([A-D])\s+(.*)$/);
+      if (m) marks.push({ key: m[1], line: i, rest: m[2] });
+    }
+    var seq = null;
+    for (var k = 0; k + 3 < marks.length; k++) {
+      if (marks[k].key === 'A' && marks[k+1].key === 'B' && marks[k+2].key === 'C' && marks[k+3].key === 'D') seq = marks.slice(k, k + 4);
+    }
+    if (seq) {
       it.questionType = '选择题';
-      it.mcqStem = q.slice(0, seg[0].start).trim();
-      it.options = seg.map(function (s, k) { return { key: s.key, text: q.slice(s.end, k < 3 ? seg[k + 1].start : q.length).trim().replace(/[。.\s]+$/, '') }; });
+      it.mcqStem = lines.slice(0, seq[0].line).join('\n').trim();
+      it.options = seq.map(function (mk, k2) {
+        var end = k2 < 3 ? seq[k2+1].line : lines.length;
+        var text = mk.rest || '';
+        if (end > mk.line + 1) text += '\n' + lines.slice(mk.line + 1, end).join('\n');
+        return { key: mk.key, text: text.trim() };
+      });
     } else {
       it.questionType = '大题';
     }
   }
-
   function autoClassifyItem(itemId) {
     if (!state.cloud || typeof Cloud === 'undefined' || !Cloud.tag) return Promise.resolve(false);
     return Cloud.tag(itemId).then(function () { return bootData(); }).then(function () {
@@ -1126,18 +1138,24 @@ function renderMathText(text) {
     var it = byId(state.items || [], 'id', itemId); if (!it) return;
     var O = SUBJ_OUTLINES[it.subject || '']; if (!O) return;
     if (!(it.question || '').trim()) return;
-    if (!it.questionType) { autoDetectQuestionType(it); try { DataStore.put('items', it); } catch (e) {} }
-    var opts = [];
-    O.forEach(function (th) { th.subs.forEach(function (s) { opts.push({ code: s.code, name: s.name, desc: s.desc || '' }); }); });
-    Cloud.outlineTag(itemId, it.subject, opts).then(function (res) {
-      if (res && res.ok && res.code) {
-        it.physTopic = res.code;
-        toast('已自动归类到大纲：' + res.code, 'ok');
-        if (state.tab === 'browse') renderBrowse();
-      }
-    }).catch(function () {});
+    var go = function () {
+      var opts = [];
+      O.forEach(function (th) { th.subs.forEach(function (s2) { opts.push({ code: s2.code, name: s2.name, desc: s2.desc || '' }); }); });
+      Cloud.outlineTag(itemId, it.subject, opts).then(function (res) {
+        if (res && res.ok && res.code) {
+          it.physTopic = res.code;
+          toast('已自动归类到大纲：' + res.code, 'ok');
+          if (state.tab === 'browse') renderBrowse();
+        }
+      }).catch(function () {});
+    };
+    if (!it.questionType) {
+      autoDetectQuestionType(it);
+      DataStore.put('items', it).then(go).catch(go);
+    } else {
+      go();
+    }
   }
-
   function physDifficulty(it) { var d = Number(it.difficulty || 0); if (d <= 2) return '易'; if (d === 3) return '中'; return '难'; }
   function physDots(n) { var s = '', d = Math.max(0, Math.min(5, Number(n) || 0)); for (var i = 1; i <= 5; i++) s += '<span class="bw-dot' + (i <= d ? ' on' : '') + '">●</span>'; return s; }
   function physFilterItems(theme, sub) {
