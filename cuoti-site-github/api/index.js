@@ -1128,7 +1128,7 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    // AI 重绘图形（GLM 视觉 → SVG）
+    // AI 重绘图形（GLM 视觉 → SVG，失败重试 3 次）
     if (pathname === '/api/redraw' && method === 'POST') {
       const body = await readJSON(req);
       const it = db.items.filter(function (i) { return i.id === body.itemId; })[0];
@@ -1141,13 +1141,24 @@ module.exports = async function handler(req, res) {
         const buf = await readImage(db.images[imgId]);
         if (!buf) return sendJSON(res, 404, { error: '图片读取失败' });
         const prompt = '请仔细看这张图（一道 IB 题目里的插图），用 SVG 重绘出一张尽可能相似、干净的白底黑线矢量图。只输出 SVG 代码（<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 420">…</svg>），不要解释、不要 markdown 代码块。要求：白底；线条黑色；保留所有文字标注（坐标轴名、图例、字母 m/n/o 等）；还原所有曲线、坐标轴、虚线、箭头，相对位置像原图；文字用 <text> 且字号清晰。\n\n题目文字（供参考）：\n' + String(it.question || '').slice(0, 1500);
-        const vr = await fetch(db.config.gradeBase.replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + db.config.gradeKey }, body: JSON.stringify({ model: db.config.visionModel || 'glm-4.6v-flash', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + buf.toString('base64') } }, { type: 'text', text: prompt }] }], max_tokens: 4000 }) });
-        if (!vr.ok) throw new Error('模型接口 ' + vr.status + '：' + String(await vr.text()).slice(0, 160));
-        const vj = await vr.json();
-        const raw = extractMessageText(vj);
-        const mm = raw.match(/<svg[\s\S]*?<\/svg>/i);
-        if (!mm) return sendJSON(res, 200, { ok: false, error: '模型没返回 SVG', raw: String(raw).slice(0, 200) });
-        return sendJSON(res, 200, { ok: true, svg: mm[0] });
+        let svg = '', lastErr = '';
+        for (let attempt = 1; attempt <= 3 && !svg; attempt++) {
+          if (attempt > 1) await new Promise(function (r) { setTimeout(r, 2500); });
+          const vr = await fetch(db.config.gradeBase.replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + db.config.gradeKey }, body: JSON.stringify({ model: db.config.visionModel || 'glm-4.6v-flash', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + buf.toString('base64') } }, { type: 'text', text: prompt }] }], max_tokens: 4000 }) });
+          if (!vr.ok) {
+            const et = await vr.text();
+            lastErr = '模型接口 ' + vr.status + '：' + String(et).slice(0, 160);
+            if (vr.status === 429 || vr.status >= 500) continue;
+            throw new Error(lastErr);
+          }
+          const vj = await vr.json();
+          const raw = extractMessageText(vj);
+          const mm = raw.match(/<svg[\s\S]*?<\/svg>/i);
+          if (mm) { svg = mm[0]; break; }
+          lastErr = '模型没返回 SVG';
+        }
+        if (!svg) return sendJSON(res, 200, { ok: false, error: lastErr + '（已试 3 次，等会儿再点一次）' });
+        return sendJSON(res, 200, { ok: true, svg: svg });
       } catch (err) {
         console.error('[redraw]', err && err.message);
         return sendJSON(res, 500, { error: 'AI 重绘失败：' + (err && err.message ? err.message : err) });
