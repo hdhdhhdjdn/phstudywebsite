@@ -1060,3 +1060,8 @@ body.phys-modal-open .pmodal-left { padding-bottom: 20px; }
 .md-table { border-collapse: collapse; font-size: 14px; }
 .md-table th, .md-table td { border: 1px solid #cfdaea; padding: 6px 10px; text-align: left; }
 .md-table th { background: #f2f7fd; font-weight: 700; }
+
+#modal-editor.simple-upload .modal-body > *:not(.e-upload-field) { display: none !important; }
+.upload-autohint { display: none; margin: 6px 0 10px; color: #52607a; font-size: 13px; }
+#modal-editor.simple-upload .upload-autohint { display: block; }
+#modal-editor.simple-upload .e-upload-field > span { font-size: 16px; font-weight: 700; }

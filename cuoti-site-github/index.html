@@ -296,8 +296,9 @@
         <datalist id="topic-suggestions"></datalist>
       </label>
       <label class="field"><span>题干</span><textarea id="e-question" rows="3" placeholder="题目内容；如果只拍照，也可以写一句简短描述"></textarea></label>
-      <div class="field">
+      <div class="field e-upload-field">
         <span>题目图片</span>
+        <p class="upload-autohint">上传图片后点「保存」：AI 自动转文字 → 判断科目/知识点/错因 → 归类大纲 → 裁图 → 去底色。</p>
         <div id="e-images" class="image-grid"></div>
         <div class="image-actions">
           <label class="btn tiny">+ 选择图片<input type="file" id="e-file" accept="image/*" multiple hidden></label>

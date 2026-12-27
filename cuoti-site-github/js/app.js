@@ -1083,6 +1083,14 @@ function renderMathText(text) {
     }
   }
 
+  function autoClassifyItem(itemId) {
+    if (!state.cloud || typeof Cloud === 'undefined' || !Cloud.tag) return;
+    Cloud.tag(itemId).then(function () { return bootData(); }).then(function () {
+      renderCurrent();
+      autoOutlineTag(itemId);
+    }).catch(function () {});
+  }
+
   function autoOutlineTag(itemId) {
     if (!state.cloud || typeof Cloud === 'undefined' || !Cloud.outlineTag) return;
     var it = byId(state.items || [], 'id', itemId); if (!it) return;
@@ -2619,6 +2627,7 @@ function renderMathText(text) {
       return getImageUrl(iid).then(function (url) { return { id: iid, url: url || '' }; });
     });
     $('#editor-title').textContent = id ? '编辑错题' : '新增错题';
+    var __me = $('#modal-editor'); if (__me) __me.classList.toggle('simple-upload', !id);
     Promise.all(promises).then(function (arr) {
       state.editing.images = arr;
       fillEditor();
@@ -3879,6 +3888,7 @@ function renderMathText(text) {
       renderCurrent();
       var nums = printed.map(function (x, i) { return x != null ? x : ('#' + (i + 1)); }).join('、');
       toast('识别到 ' + questions.length + ' 道大题（题号 ' + nums + '），已导入 ' + idxs.length + ' 道并裁剪对应图形', 'ok');
+      targets.forEach(function (t, ti) { setTimeout(function () { autoClassifyItem(t.item.id); }, 800 + ti * 1500); });
     }).catch(function (e) { toast('导入失败：' + (e && e.message ? e.message : e), 'err'); });
   }
 
@@ -4038,6 +4048,7 @@ function renderMathText(text) {
     }).then(function () {
       if (state.transcribing) delete state.transcribing[itemId];
       renderCurrent();
+      autoClassifyItem(itemId);
     });
   }
 
