@@ -2789,22 +2789,23 @@ function renderMathText(text) {
     if (!t) return [];
     var lines = t.split('\n');
     var marks = [];
-    lines.forEach(function (ln, i) {
-      if (/^\s*\d{1,2}\s*[.)]\s+\S/.test(ln)) { marks.push(i); return; }
-      if (/^\s*(?:question|exercise)\s+\d+/i.test(ln)) { marks.push(i); return; }
-    });
-    if (marks.length < 2) return [t];
-    var nums = marks.map(function (i) { return parseInt(lines[i].trim(), 10); });
-    var inc = 0;
-    for (var k = 1; k < nums.length; k++) if (nums[k] === nums[k - 1] + 1) inc++;
-    if (inc < nums.length - 2) return [t];
-    var pre = lines.slice(0, marks[0]).join('\n').trim();
-    var parts = marks.map(function (start, k2) {
-      var end = (k2 + 1 < marks.length) ? marks[k2 + 1] : lines.length;
-      return lines.slice(start, end).join('\n').trim();
-    }).filter(Boolean);
-    if (pre && pre.length <= 120) return parts.map(function (p) { return p; });
-    return parts;
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      var m = ln.match(/^\s*[（(]?(\d{1,3})\s*[.、．)）]\s*(?=\S|$)/);
+      if (!m) m = ln.match(/^\s*(?:question|exercise)\s*(\d{1,3})\b/i);
+      if (!m) m = ln.match(/^\s*(?:第\s*(\d{1,3})\s*题|问题\s*(\d{1,3}))/);
+      if (m) marks.push(i);
+    }
+    if (marks.length >= 2) {
+      return marks.map(function (start, k) {
+        var end = (k + 1 < marks.length) ? marks[k + 1] : lines.length;
+        return lines.slice(start, end).join('\n').trim();
+      }).filter(Boolean);
+    }
+    // 没有题号 → 按空行分段
+    var blocks = t.split(/\n\s*\n+/).map(function (s2) { return s2.trim(); }).filter(function (s2) { return s2.length >= 20; });
+    if (blocks.length >= 2) return blocks;
+    return [t];
   }
 
   function handleDocUpload(file) {
