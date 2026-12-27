@@ -322,8 +322,34 @@
     return html;
   }
 
-  function renderMathText(text) {
+    function renderTextWithTables(text) {
+    var lines = String(text || '').split('\n');
+    var out = '', buf = [];
+    function flush() { if (buf.length) { out += renderMathText(buf.join('\n')); buf = []; } }
+    var i = 0;
+    while (i < lines.length) {
+      if (/^\s*\|.*\|\s*$/.test(lines[i])) {
+        var rows = [];
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(lines[i]); i++; }
+        flush();
+        var parsed = rows.map(function (r) { return r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(function (c) { return c.trim(); }); }).filter(function (cells) { return !cells.every(function (c) { return /^:?-{2,}:?$/.test(c); }); });
+        out += '<div class="md-table-wrap"><table class="md-table">';
+        parsed.forEach(function (cells, ri) {
+          var tag = ri === 0 ? 'th' : 'td';
+          out += '<tr>' + cells.map(function (cell) { return '<' + tag + '>' + renderMathText(cell) + '</' + tag + '>'; }).join('') + '</tr>';
+        });
+        out += '</table></div>';
+        continue;
+      }
+      buf.push(lines[i]); i++;
+    }
+    flush();
+    return out;
+  }
+
+function renderMathText(text) {
     var text0 = String(text == null ? '' : text).replace(/\r\n/g, '\n');
+    if (text0.indexOf('\n') >= 0 && /(^|\n)\s*\|.*\|\s*(\n|$)/.test(text0)) return renderTextWithTables(text0);
     var hasKatex = !!(typeof window !== 'undefined' && window.katex && typeof window.katex.renderToString === 'function');
 
     // 没有 $ 定界符（旧数据）：整段用自研渲染器（能同时处理中文和裸 LaTeX）

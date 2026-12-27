@@ -759,7 +759,7 @@ async function callTranscribeAPI(cfg, item, imageMap) {
   }
   if (!bufs.length) throw new Error('图片文件不存在');
 
-  const PROMPT = "请识别这张图片中的题目文字，并以 JSON 返回：{\"text\":\"题目文字\",\"hasImage\":true 或 false}\ntext 要求：\n1. 保留题号、选项、单位、数字，不要遗漏\n2. 数学公式用 $...$ 包裹的 LaTeX，普通文字不要放进 $...$\n3. 不要添加答案、解析或解释\n3.05 【多题】如果这一页有多道题目，请把每一道都完整识别出来，并保留每题开头的题号（如 8. / 9. / 10.），不要只识别最显眼的一题。\n3.1 【必须完整】从页面最顶部开始逐行识别，按原顺序输出，任何一行都不能跳过；特别注意题号（如 1.）后面的整段描述文字，不要只识别小问 a/b/c，也不要漏掉说明、条件、图表标题、单位\n3.2 图片是试卷照片，正文文字较小，请逐字仔细阅读，不要只读页眉和标题\n4. 保留原题的换行和版式\n5. 方程组用 LaTeX cases 多行环境（每行一个方程）\n6. 不要使用 Markdown 符号\nhasImage 含义：这道题是否包含必须看图才能作答的内容（几何图、函数图像、坐标图、表格、实验装置图等）；纯文字题 hasImage 为 false。\n只输出 JSON，不要输出其它内容。";
+  const PROMPT = "请识别这张图片中的题目文字，并以 JSON 返回：{\"text\":\"题目文字\",\"hasImage\":true 或 false}\ntext 要求：\n1. 保留题号、选项、单位、数字，不要遗漏\n2. 数学公式用 $...$ 包裹的 LaTeX，普通文字不要放进 $...$\n3. 不要添加答案、解析或解释\n3.05 【多题】如果这一页有多道题目，请把每一道都完整识别出来，并保留每题开头的题号（如 8. / 9. / 10.），不要只识别最显眼的一题。\n3.1 【必须完整】从页面最顶部开始逐行识别，按原顺序输出，任何一行都不能跳过；特别注意题号（如 1.）后面的整段描述文字，不要只识别小问 a/b/c，也不要漏掉说明、条件、图表标题、单位\n3.2 图片是试卷照片，正文文字较小，请逐字仔细阅读，不要只读页眉和标题\n4. 保留原题的换行和版式\n5. 方程组用 LaTeX cases 多行环境（每行一个方程）\n6. 不要使用 Markdown 符号\nhasImage 含义：这道题是否包含必须看图才能作答的内容（几何图、函数图像、坐标图、表格、实验装置图等）；纯文字题 hasImage 为 false。\n7. 【表格】如果题目里有表格，用 Markdown 表格输出：第一行 | 列1 | 列2 |，第二行 |---|---|，之后每行 | 值 | 值 |；保持原来的行列和数字，不要改写成纯文本或空格分隔。\n8. JSON 字符串里的换行用 \n 转义，双引号用 \" 转义。\n只输出 JSON，不要输出其它内容。";
 
   async function ocrOne(buf) {
     const content = [
@@ -792,6 +792,17 @@ async function callTranscribeAPI(cfg, item, imageMap) {
     const parsed = extractJSON(raw);
     if (parsed && typeof parsed.text === 'string') {
       return { text: parsed.text.trim(), hasImage: parsed.hasImage === true };
+    }
+    // loose fallback: 模型输出的 JSON 不合法（字符串里有未转义换行/引号）时直接取 text 字段
+    var __ls = String(raw || '').trim();
+    var __ti = __ls.indexOf('"text"');
+    if (__ti >= 0) {
+      var __col = __ls.indexOf(':', __ti);
+      var __rest = __ls.slice(__col + 1).trim();
+      if (__rest.charAt(0) === '"') {
+        var __body = __rest.slice(1, __rest.lastIndexOf('"'));
+        return { text: __body.replace(/\\n/g, '\n').replace(/\\"/g, '"'), hasImage: true };
+      }
     }
     return { text: String(raw).trim(), hasImage: true };
   }

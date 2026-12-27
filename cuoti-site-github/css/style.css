@@ -1055,3 +1055,8 @@ body.phys-modal-open .pmodal-right { padding-bottom: 46vh; }
 body.phys-modal-open .pmodal-left { padding-bottom: 20px; }
 
 .topbar-new { white-space: nowrap; padding: 7px 14px; font-size: 13px; font-weight: 700; flex: none; }
+
+.md-table-wrap { overflow-x: auto; margin: 10px 0; }
+.md-table { border-collapse: collapse; font-size: 14px; }
+.md-table th, .md-table td { border: 1px solid #cfdaea; padding: 6px 10px; text-align: left; }
+.md-table th { background: #f2f7fd; font-weight: 700; }
