@@ -1084,13 +1084,43 @@ function renderMathText(text) {
   }
 
   function autoClassifyItem(itemId) {
-    if (!state.cloud || typeof Cloud === 'undefined' || !Cloud.tag) return;
-    Cloud.tag(itemId).then(function () { return bootData(); }).then(function () {
+    if (!state.cloud || typeof Cloud === 'undefined' || !Cloud.tag) return Promise.resolve(false);
+    return Cloud.tag(itemId).then(function () { return bootData(); }).then(function () {
       renderCurrent();
       autoOutlineTag(itemId);
-    }).catch(function () {});
+      return true;
+    }).catch(function () { return false; });
   }
 
+  // 排队分类：一次一个，失败（多为 429 限流）隔一会儿重试
+  function autoClassifyQueue(ids) {
+    var i = 0, tries = {};
+    function step() {
+      if (i >= ids.length) { toast('全部题目已分类完成', 'ok'); return; }
+      var id = ids[i];
+      autoClassifyItem(id).then(function (ok) {
+        if (ok) { i++; setTimeout(step, 1500); }
+        else {
+          tries[id] = (tries[id] || 0) + 1;
+          if (tries[id] <= 4) { toast('AI 限流，稍后重试（' + tries[id] + '/4）…', 'ok'); setTimeout(step, 7000 * tries[id]); }
+          else { i++; setTimeout(step, 1500); }
+        }
+      });
+    }
+    step();
+  }
+
+  function guessSubject(text) {
+    var hay = String(text || '');
+    function scoreOf(re) { var m = hay.match(re); return m ? m.length : 0; }
+    var chemScore = scoreOf(/chemical|reaction|acid|alkali|enthalpy|mole|titrat|equilibrium|oxid|redox|electrolys|calorimet|concentration|NaOH|HCl|H2SO4|KMnO4|H2O2|CO2|H2O|NH3|CuSO4|Br2|KCl|NaCl|mol dm|mol\s*dm/gi);
+    var physScore = scoreOf(/velocity|acceleration|force|momentum|friction|circuit|voltage|current|resistance|wavelength|photon|capacitor|magnetic|electric field|pressure|density|moment of inertia|angular|kinetic energy|potential energy|newton|joule|ohm/gi);
+    var mathScore = scoreOf(/integral|derivative|differentiat|matrix|vector|probabilit|trigonometric|logarithm|polynomial|function f|gradient|geometric|series/gi);
+    var formulaScore = (hay.match(/[A-Z][a-z]?\d+(?:\([a-z]+\))?/g) || []).length;
+    if (chemScore + formulaScore * 0.5 > Math.max(physScore, mathScore) && chemScore + formulaScore * 0.5 >= 2) return '化学';
+    if (physScore > Math.max(chemScore + formulaScore * 0.5, mathScore) && physScore >= 2) return '物理';
+    return '';
+  }
   function autoOutlineTag(itemId) {
     if (!state.cloud || typeof Cloud === 'undefined' || !Cloud.outlineTag) return;
     var it = byId(state.items || [], 'id', itemId); if (!it) return;
@@ -2819,7 +2849,7 @@ function renderMathText(text) {
       var created = [];
       var seq = Promise.resolve();
       qs.forEach(function (qtext) {
-        var it = Object.assign({}, base, { id: uid(), question: qtext, imageIds: [], topics: [], causes: [], markScheme: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+        var it = Object.assign({}, base, { id: uid(), question: qtext, subject: guessSubject(qtext) || '其他', imageIds: [], topics: [], causes: [], markScheme: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
         created.push(it);
         seq = seq.then(function () { return DataStore.put('items', it); });
       });
@@ -2828,7 +2858,7 @@ function renderMathText(text) {
         state.editing = null;
         renderCurrent();
         toast('已导入 ' + created.length + ' 道题，正在自动分类…', 'ok');
-        created.forEach(function (it, i) { setTimeout(function () { autoClassifyItem(it.id); }, 800 + i * 1500); });
+        setTimeout(function () { autoClassifyQueue(created.map(function (it) { return it.id; })); }, 500);
       });
     }).catch(function (e) { toast('文档导入失败：' + (e && e.message ? e.message : e), 'err'); });
   }
@@ -3985,7 +4015,7 @@ function renderMathText(text) {
       renderCurrent();
       var nums = printed.map(function (x, i) { return x != null ? x : ('#' + (i + 1)); }).join('、');
       toast('识别到 ' + questions.length + ' 道大题（题号 ' + nums + '），已导入 ' + idxs.length + ' 道并裁剪对应图形', 'ok');
-      targets.forEach(function (t, ti) { setTimeout(function () { autoClassifyItem(t.item.id); }, 800 + ti * 1500); });
+      setTimeout(function () { autoClassifyQueue(targets.map(function (t) { return t.item.id; })); }, 500);
     }).catch(function (e) { toast('导入失败：' + (e && e.message ? e.message : e), 'err'); });
   }
 
