@@ -533,7 +533,7 @@ async function callFigureListAPI(cfg, item, imageMap, forceImageId) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
     body: JSON.stringify({
-      model: cfg.gradeModel,
+      model: cfg.visionModel || 'glm-4.6v-flash',
       reasoning_effort: /^glm-5/i.test(String(cfg.gradeModel || '')) ? 'low' : undefined,
       response_format: { type: 'json_object' },
       messages: [
@@ -578,7 +578,7 @@ async function callTagAPI(cfg, item, imageMap) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
     body: JSON.stringify({
-      model: cfg.gradeModel,
+      model: cfg.visionModel || 'glm-4.6v-flash',
       reasoning_effort: /^glm-5/i.test(String(cfg.gradeModel || '')) ? 'low' : undefined,
       response_format: { type: 'json_object' },
       messages: [
@@ -629,7 +629,7 @@ async function callFigureAPI(cfg, item, imageMap, forceImageId, hintText) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
     body: JSON.stringify({
-      model: cfg.gradeModel,
+      model: cfg.visionModel || 'glm-4.6v-flash',
       reasoning_effort: /^glm-5/i.test(String(cfg.gradeModel || '')) ? 'low' : undefined,
       messages: [
         { role: 'system', content: '你是图像版面分析助手，只输出 JSON。' },
@@ -755,7 +755,7 @@ async function callTranscribeAPI(cfg, item, imageMap) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
       body: JSON.stringify({
-        model: cfg.gradeModel,
+        model: cfg.visionModel || 'glm-4.6v-flash',
         reasoning_effort: /^glm-5/i.test(String(cfg.gradeModel || '')) ? 'low' : undefined,
         messages: [
           { role: 'system', content: '你是一个把题目图片转成文字的 OCR 助手，按要求的 JSON 格式输出。' },
