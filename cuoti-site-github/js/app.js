@@ -351,7 +351,7 @@ function renderMathText(text) {
     var text0 = String(text == null ? '' : text).replace(/\r\n/g, '\n');
     var __curDollar = false;
     if (/\$(?=\s*\d)/.test(text0)) { text0 = text0.replace(/\$(?=\s*\d)/g, '\u0001'); __curDollar = true; }
-    if (text0.indexOf('\n') >= 0 && /(^|\n)\s*\|.*\|\s*(\n|$)/.test(text0)) return renderTextWithTables(text0);
+    if (text0.indexOf('\n') >= 0 && /(^|\n)\s*\|.*\|\s*(\n|$)/.test(text0)) { var __rt = renderTextWithTables(text0); return __curDollar ? __rt.split('\u0001').join('$') : __rt; }
     var hasKatex = !!(typeof window !== 'undefined' && window.katex && typeof window.katex.renderToString === 'function');
 
     // 没有 $ 定界符（旧数据）：整段用自研渲染器（能同时处理中文和裸 LaTeX）
