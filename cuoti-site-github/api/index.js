@@ -444,6 +444,22 @@ function extractJSON(text) {
   return null;
 }
 
+async function aiFetch(url, opts) {
+  let lastText = '';
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const resp = await fetch(url, opts);
+    if (resp.ok) return resp;
+    const t = await resp.text();
+    lastText = t;
+    if ((resp.status === 429 || resp.status >= 500) && attempt < 3) {
+      await new Promise(function (r) { setTimeout(r, 1500 * attempt); });
+      continue;
+    }
+    throw new Error('接口返回 ' + resp.status + '：' + String(t).slice(0, 200));
+  }
+  throw new Error('接口返回 429：' + String(lastText).slice(0, 200));
+}
+
 async function callGradeAPI(cfg, sub, item, imageMap) {
   const questionText = (item && item.question) || sub.questionText || '';
   const imageIds = (item && item.imageIds) || [];
@@ -480,7 +496,7 @@ async function callGradeAPI(cfg, sub, item, imageMap) {
     '"comment":"总体点评（1-3 句）","causes":["K"]}。causes 取值：K=知识没掌握，M=方法/思路，C=计算，E=表达或审题问题。';
 
   const url = cfg.gradeBase.replace(/\/+$/, '') + '/chat/completions';
-  const resp = await fetch(url, {
+  const resp = await aiFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
     body: JSON.stringify({
@@ -529,7 +545,7 @@ async function callFigureListAPI(cfg, item, imageMap, forceImageId) {
   const b64 = buf.toString('base64');
   const prompt = '这是一整页试卷照片/截图。请按从上到下的顺序，只找出页面中真正的图形区域（坐标图、曲线图、示意图、装置图、能级图、数据表格），相对坐标（左上 0,0，右下 1,1）：{"boxes":[{"x":0.1,"y":0.2,"w":0.5,"h":0.25}]}。严格规则：不要框选纯文字段落、题号标题、选项列表、网页按钮栏（如 Full screen / Save）、卡片边框、深色背景块、以及包含大量文字的文本框；只框"图形本身"。没有图形时返回空数组。只输出 JSON。';
   const url = cfg.gradeBase.replace(/\/+$/, '') + '/chat/completions';
-  const resp = await fetch(url, {
+  const resp = await aiFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
     body: JSON.stringify({
@@ -574,7 +590,7 @@ async function callTagAPI(cfg, item, imageMap) {
     if (buf && buf.length) content.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + buf.toString('base64') } });
   }
   const url = cfg.gradeBase.replace(/\/+$/, '') + '/chat/completions';
-  const resp = await fetch(url, {
+  const resp = await aiFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
     body: JSON.stringify({
@@ -625,7 +641,7 @@ async function callFigureAPI(cfg, item, imageMap, forceImageId, hintText) {
   const b64 = buf.toString('base64');
   const prompt = (hintText ? ('下面是一整页试卷。请只找出"属于这道题"的图形/图表区域（题干如下）。\n题目：' + String(hintText).slice(0, 400) + '\n') : '这是一道题目图片，可能同时包含题干文字和图形。') + '只找真正的图形（坐标图、曲线、示意图、装置图、能效图、表格），不要框选纯文字段落、题号标题、选项列表、按钮栏（Full screen/Save 等）、深色背景块或文字卡片。请找出图形/图表部分的矩形区域，用相对坐标返回（左上角 0,0，右下角 1,1）：{"found":true 或 false,"box":{"x":0.5,"y":0.05,"w":0.45,"h":0.9},"note":"简述图形内容"}。box 必须包住图形、不含题干文字；没有图形时 found 为 false。只输出 JSON。';
   const url = cfg.gradeBase.replace(/\/+$/, '') + '/chat/completions';
-  const resp = await fetch(url, {
+  const resp = await aiFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
     body: JSON.stringify({
@@ -678,7 +694,7 @@ async function callSolvePartAPI(cfg, item, partLabel, partText, answerText, imag
     }
   }
   const url = cfg.gradeBase.replace(/\/+$/, '') + '/chat/completions';
-  const resp = await fetch(url, {
+  const resp = await aiFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
     body: JSON.stringify({
@@ -751,7 +767,7 @@ async function callTranscribeAPI(cfg, item, imageMap) {
       { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + buf.toString('base64') } }
     ];
     const url = cfg.gradeBase.replace(/\/+$/, '') + '/chat/completions';
-    const resp = await fetch(url, {
+    const resp = await aiFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.gradeKey },
       body: JSON.stringify({
