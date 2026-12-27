@@ -1128,6 +1128,32 @@ module.exports = async function handler(req, res) {
       }
     }
 
+    // AI 重绘图形（GLM 视觉 → SVG）
+    if (pathname === '/api/redraw' && method === 'POST') {
+      const body = await readJSON(req);
+      const it = db.items.filter(function (i) { return i.id === body.itemId; })[0];
+      if (!it) return sendJSON(res, 404, { error: '题目不存在' });
+      if (user.role !== 'admin' && it.ownerId !== user.id) return sendJSON(res, 403, { error: '只能重绘自己的题' });
+      if (!db.config.gradeKey) return sendJSON(res, 400, { error: '还没有配置 AI 密钥' });
+      const imgId = body.imageId || (it.imageIds || [])[0];
+      if (!imgId) return sendJSON(res, 400, { error: '这道题没有图片' });
+      try {
+        const buf = await readImage(db.images[imgId]);
+        if (!buf) return sendJSON(res, 404, { error: '图片读取失败' });
+        const prompt = '请仔细看这张图（一道 IB 题目里的插图），用 SVG 重绘出一张尽可能相似、干净的白底黑线矢量图。只输出 SVG 代码（<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 420">…</svg>），不要解释、不要 markdown 代码块。要求：白底；线条黑色；保留所有文字标注（坐标轴名、图例、字母 m/n/o 等）；还原所有曲线、坐标轴、虚线、箭头，相对位置像原图；文字用 <text> 且字号清晰。\n\n题目文字（供参考）：\n' + String(it.question || '').slice(0, 1500);
+        const vr = await fetch(db.config.gradeBase.replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + db.config.gradeKey }, body: JSON.stringify({ model: db.config.visionModel || 'glm-4.6v', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + buf.toString('base64') } }, { type: 'text', text: prompt }] }], max_tokens: 4000 }) });
+        if (!vr.ok) throw new Error('模型接口 ' + vr.status + '：' + String(await vr.text()).slice(0, 160));
+        const vj = await vr.json();
+        const raw = extractMessageText(vj);
+        const mm = raw.match(/<svg[\s\S]*?<\/svg>/i);
+        if (!mm) return sendJSON(res, 200, { ok: false, error: '模型没返回 SVG', raw: String(raw).slice(0, 200) });
+        return sendJSON(res, 200, { ok: true, svg: mm[0] });
+      } catch (err) {
+        console.error('[redraw]', err && err.message);
+        return sendJSON(res, 500, { error: 'AI 重绘失败：' + (err && err.message ? err.message : err) });
+      }
+    }
+
     // AI 识别 IB 知识点
     if (pathname === '/api/tag' && method === 'POST') {
       const body = await readJSON(req);

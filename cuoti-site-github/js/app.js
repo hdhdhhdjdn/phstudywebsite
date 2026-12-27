@@ -2434,6 +2434,9 @@
         ((canEdit && (it.imageIds || []).length)
           ? '<button class="link" data-action="clean-image" data-id="' + esc(it.id) + '">🪄 去底色</button>'
           : '') +
+        ((canEdit && (it.imageIds || []).length)
+          ? '<button class="link" data-action="redraw-image" data-id="' + esc(it.id) + '">🎨 AI 重绘</button>'
+          : '') +
         ((canEdit && (it.prevImageIds || []).length)
           ? '<button class="link" data-action="restore-image" data-id="' + esc(it.id) + '">↩ 还原原图</button>'
           : '') +
@@ -3509,6 +3512,44 @@
     }).then(function () {
       return bootData().then(function () { renderCurrent(); toast('已去除底色（白底黑线）', 'ok'); });
     }).catch(function (e) { toast('去底色失败：' + (e && e.message ? e.message : e), 'err'); });
+  }
+
+  function svgToPngBlob(svgText) {
+    return new Promise(function (resolve, reject) {
+      var blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth || 840, h = img.naturalHeight || 420;
+        var c = document.createElement('canvas'); c.width = w; c.height = h;
+        var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { resolve(b); }, 'image/png');
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('SVG 渲染失败')); };
+      img.src = url;
+    });
+  }
+
+  function redrawItemImage(itemId) {
+    var it = byId(state.items, 'id', itemId);
+    if (!it || !(it.imageIds || []).length) { toast('这道题没有图片', 'err'); return; }
+    toast('GLM 正在看图并重绘（需要十几秒）…', 'ok');
+    Cloud.redraw(itemId).then(function (res) {
+      if (!res || !res.ok || !res.svg) throw new Error((res && res.error) || '没拿到 SVG');
+      return svgToPngBlob(res.svg).then(function (blob) {
+        var nid = uid();
+        return DataStore.put('images', { id: nid, blob: blob, type: 'image/png', name: '' }).then(function () {
+          it.prevImageIds = (it.prevImageIds || []).concat(it.imageIds);
+          it.imageIds = [nid];
+          it.updatedAt = new Date().toISOString();
+          return DataStore.put('items', it);
+        });
+      });
+    }).then(function () {
+      return bootData().then(function () { renderCurrent(); toast('已用 GLM 重绘图片（原图可用「↩ 还原原图」找回）', 'ok'); });
+    }).catch(function (e) { toast('AI 重绘失败：' + (e && e.message ? e.message : e), 'err'); });
   }
 
   function autoCropFromPages(itemId) {
@@ -4936,6 +4977,7 @@
       }
       if (action === 'tag-item') { tagItem(id); return; }
       if (action === 'clean-image') { cleanItemImages(id); return; }
+      if (action === 'redraw-image') { redrawItemImage(id); return; }
       if (action === 'recrop-item') {
         var rIt = byId(state.items, 'id', id);
         if (!rIt) return;

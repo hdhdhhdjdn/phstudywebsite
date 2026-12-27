@@ -147,6 +147,9 @@
     tag: function (itemId) {
       return req('POST', '/api/tag', { itemId: itemId });
     },
+    redraw: function (itemId) {
+      return req('POST', '/api/redraw', { itemId: itemId });
+    },
     outlineTag: function (itemId, subject, options) {
       return req('POST', '/api/outline-tag', { itemId: itemId, subject: subject, options: options });
     },
