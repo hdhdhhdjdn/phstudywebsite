@@ -3617,6 +3617,31 @@
 
   // ---------- 导入选题 ----------
   // 按表单题号自动导入（留空=全部）
+  // GLM 后处理：仍挂着整页照片的题 → 逐题问 GLM 图形位置；有框裁剪，没框去掉整页照片
+  function autoRefinePageImages(targets, pageImgId) {
+    if (!pageImgId) return Promise.resolve();
+    var left = targets.filter(function (t) { return (t.item.imageIds || []).length === 1 && t.item.imageIds[0] === pageImgId; });
+    return left.reduce(function (p, t) {
+      return p.then(function () {
+        return Cloud.detectFigure(t.item.id, pageImgId, t.qText).then(function (r) {
+          if (r && r.found && r.box && r.box.w >= 0.02 && r.box.h >= 0.02) {
+            return cropImageId(pageImgId, r.box).then(function (newId) {
+              if (!newId) return null;
+              t.item.imageIds = [newId];
+              t.item.updatedAt = new Date().toISOString();
+              return DataStore.put('items', t.item);
+            });
+          }
+          // GLM 认为没有图形 → 去掉整页照片（原图仍在 ocr/prev 里可还原）
+          t.item.imageIds = [];
+          t.item.prevImageIds = [pageImgId];
+          t.item.updatedAt = new Date().toISOString();
+          return DataStore.put('items', t.item);
+        }).catch(function () { return null; });
+      });
+    }, Promise.resolve());
+  }
+
   function autoImportQuestions(itemId, questions) {
     var it = byId(state.items, 'id', itemId);
     if (!it || !questions || !questions.length) return;
@@ -3706,7 +3731,7 @@
               return DataStore.put('items', t.item);
             });
           }, Promise.resolve());
-        });
+        }).then(function () { return autoRefinePageImages(targets, pageImgId); });
       }).catch(function () { return null; });
     });
 
