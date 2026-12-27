@@ -1094,6 +1094,40 @@ module.exports = async function handler(req, res) {
       }
     }
 
+    // AI 归类到学科大纲子主题（physTopic）
+    if (pathname === '/api/outline-tag' && method === 'POST') {
+      const body = await readJSON(req);
+      const it = db.items.filter(function (i) { return i.id === body.itemId; })[0];
+      if (!it) return sendJSON(res, 404, { error: '题目不存在' });
+      if (user.role !== 'admin' && it.ownerId !== user.id) return sendJSON(res, 403, { error: '只能给自己的题归类' });
+      if (!db.config.gradeKey) return sendJSON(res, 400, { error: '还没有配置 AI 密钥' });
+      const opts = Array.isArray(body.options) ? body.options.slice(0, 200) : [];
+      if (!opts.length) return sendJSON(res, 400, { error: '缺少候选大纲' });
+      const validCodes = {};
+      opts.forEach(function (o) { validCodes[String(o.code)] = true; });
+      try {
+        const listTxt = opts.map(function (o) { return o.code + ' | ' + String(o.name || '').slice(0, 120); }).join('\n');
+        const msgs = '以下是 IB ' + (it.subject || '') + ' 的一道题：\n\n' + String(it.question || '').slice(0, 6000) + '\n\n请从以下大纲子主题中选出最匹配这道题的一个（若都不太匹配也选最近的一个）：\n' + listTxt + '\n\n只输出 JSON：{"code":"代码","confidence":"high|medium|low"}';
+        const resp2 = await fetch(db.config.gradeBase.replace(/\/+$/, '') + '/chat/completions', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + db.config.gradeKey },
+          body: JSON.stringify({ model: db.config.gradeModel, response_format: { type: 'json_object' }, temperature: 0.1, max_tokens: 300,
+            messages: [{ role: 'system', content: '你是熟悉 IB DP 大纲的老师，只输出 JSON。' }, { role: 'user', content: msgs }] })
+        });
+        if (!resp2.ok) { const t = await resp2.text(); throw new Error('模型接口 ' + resp2.status + '：' + String(t).slice(0, 160)); }
+        const d2 = await resp2.json();
+        const raw2 = extractMessageText(d2);
+        const pj = raw2 ? extractJSON(raw2) : null;
+        if (!pj || !validCodes[String(pj.code || '')]) return sendJSON(res, 200, { ok: false, error: '模型未返回有效代码', raw: raw2 ? String(raw2).slice(0, 200) : '' });
+        it.physTopic = String(pj.code);
+        it.updatedAt = nowISO();
+        await writeDB(db);
+        return sendJSON(res, 200, { ok: true, code: it.physTopic, confidence: pj.confidence || 'medium' });
+      } catch (err) {
+        console.error('[outline-tag]', err && err.message);
+        return sendJSON(res, 500, { error: '大纲归类失败：' + (err && err.message ? err.message : err) });
+      }
+    }
+
     // AI 识别 IB 知识点
     if (pathname === '/api/tag' && method === 'POST') {
       const body = await readJSON(req);

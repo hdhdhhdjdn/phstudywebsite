@@ -1036,6 +1036,40 @@
     });
   })();
 
+  function autoDetectQuestionType(it) {
+    if (it.questionType) return;
+    var q = it.question || '';
+    var re = /(?:^|\s)([A-D])[.．、]\s+/g; var m, ms = [];
+    while ((m = re.exec(q))) ms.push({ key: m[1], start: m.index + (m[0].length - m[0].replace(/^\s+/, '').length), end: re.lastIndex });
+    var found = -1;
+    for (var i = 0; i + 3 < ms.length; i++) if (ms[i].key === 'A' && ms[i+1].key === 'B' && ms[i+2].key === 'C' && ms[i+3].key === 'D') found = i;
+    if (found >= 0) {
+      var seg = ms.slice(found, found + 4);
+      it.questionType = '选择题';
+      it.mcqStem = q.slice(0, seg[0].start).trim();
+      it.options = seg.map(function (s, k) { return { key: s.key, text: q.slice(s.end, k < 3 ? seg[k + 1].start : q.length).trim().replace(/[。.\s]+$/, '') }; });
+    } else {
+      it.questionType = '大题';
+    }
+  }
+
+  function autoOutlineTag(itemId) {
+    if (!state.cloud || typeof Cloud === 'undefined' || !Cloud.outlineTag) return;
+    var it = byId(state.items || [], 'id', itemId); if (!it) return;
+    var O = SUBJ_OUTLINES[it.subject || '']; if (!O) return;
+    if (!(it.question || '').trim()) return;
+    if (!it.questionType) { autoDetectQuestionType(it); try { DataStore.put('items', it); } catch (e) {} }
+    var opts = [];
+    O.forEach(function (th) { th.subs.forEach(function (s) { opts.push({ code: s.code, name: s.name, desc: s.desc || '' }); }); });
+    Cloud.outlineTag(itemId, it.subject, opts).then(function (res) {
+      if (res && res.ok && res.code) {
+        it.physTopic = res.code;
+        toast('已自动归类到大纲：' + res.code, 'ok');
+        if (state.tab === 'browse') renderBrowse();
+      }
+    }).catch(function () {});
+  }
+
   function physDifficulty(it) { var d = Number(it.difficulty || 0); if (d <= 2) return '易'; if (d === 3) return '中'; return '难'; }
   function physDots(n) { var s = '', d = Math.max(0, Math.min(5, Number(n) || 0)); for (var i = 1; i <= 5; i++) s += '<span class="bw-dot' + (i <= d ? ' on' : '') + '">●</span>'; return s; }
   function physFilterItems(theme, sub) {
@@ -2758,6 +2792,7 @@
       if (__st === 'new' && !statusOf(it.id)) return null; // 默认状态不重复写库
       return saveProgress(it.id, { status: __st });
     }).then(function () {
+      autoOutlineTag(it.id);
       toast('保存完成', 'ok');
       // 手动录入（无图片）→ 自动让 AI 分类科目/知识点/错因
       if (state.cloud && typeof Cloud !== 'undefined' && !(it.imageIds || []).length) {
@@ -3356,6 +3391,7 @@
     }).then(function () {
       if (state.transcribing) delete state.transcribing[itemId];
       renderCurrent();
+      autoOutlineTag(itemId);
     });
   }
 
