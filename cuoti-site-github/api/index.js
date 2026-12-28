@@ -907,7 +907,6 @@ module.exports = async function handler(req, res) {
       };
       rememberUserDevice(db, u, body.deviceId);
       db.users.push(u);
-      rememberUserDevice(db, user, body.deviceId);
       const token = crypto.randomBytes(24).toString('hex');
       db.sessions[token] = { userId: u.id, createdAt: nowISO() };
       await writeDB(db);
@@ -927,6 +926,7 @@ module.exports = async function handler(req, res) {
       if (!u) return sendJSON(res, 401, { error: '用户名或密码错误' });
       if (u.disabled) return sendJSON(res, 403, { error: '账号已被停用（封号）' });
       if (hashPassword(password, u.salt) !== u.hash) return sendJSON(res, 401, { error: '用户名或密码错误' });
+      rememberUserDevice(db, u, body.deviceId);
       const token = crypto.randomBytes(24).toString('hex');
       db.sessions[token] = { userId: u.id, createdAt: nowISO() };
       await writeDB(db);
