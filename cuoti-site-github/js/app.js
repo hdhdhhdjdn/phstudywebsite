@@ -1358,7 +1358,7 @@ function renderMathText(text) {
 
   function physSubmit(itId) {
     var it = byId(state.items || [], 'id', itId); if (!it) return;
-    var boxes = $('.bw-blank').filter(function (b) { return b.getAttribute('data-item') === itId; });
+    var boxes = $$('.bw-blank').filter(function (b) { return b.getAttribute('data-item') === itId; });
     var text = boxes.map(function (b) { var v = readAnswerValue(b).trim(); return v ? ('(' + b.getAttribute('data-part') + ') ' + v) : ''; }).filter(Boolean).join('\n');
     if (!text) { toast('先写答案再提交', 'err'); return; }
     var sub = { id: uid(), questionId: it.id, subject: it.subject, questionText: it.question || '', answerText: text, answerImageIds: [], studentName: state.me ? state.me.displayName : '我', status: 'pending', grade: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
