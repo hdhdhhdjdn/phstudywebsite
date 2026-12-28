@@ -1267,12 +1267,12 @@ function renderMathText(text) {
       h += '</div>';
       if (chosen && it.answer) h += '<div class="bw-mcq-result">' + (chosen === it.answer ? '✅ 回答正确' : '❌ 回答错误，正确答案是 ' + esc(it.answer)) + '</div>';
       h += '</div></div>';
-      h += '<aside class="bw-side"><div class="bw-sidetitle">📄 Mark Scheme</div><div class="bw-sidebody">' + physMSHTML(it) + '</div></aside>';
+      h += '<aside class="bw-side"><div class="bw-sidebtns"><button class="bw-sidebtn" data-action="phys-ms-open" data-id="' + esc(it.id) + '" data-qno="' + esc(String(qno || '')) + '">📄 Mark Scheme</button></div><div class="bw-sidebody"><p class="muted">点上面的「Mark Scheme」看答案。</p></div></aside>';
     } else {
       h += '</div><aside class="bw-side"><div class="bw-sidebtns">' +
-        '<button class="bw-sidebtn' + (rTab === 'ms' ? ' on' : '') + '" data-action="phys-tab" data-tab="ms" data-id="' + esc(it.id) + '">📄 Mark Scheme</button>' +
+        '<button class="bw-sidebtn" data-action="phys-ms-open" data-id="' + esc(it.id) + '" data-qno="' + esc(String(qno || '')) + '">📄 Mark Scheme</button>' +
         '<button class="bw-sidebtn" data-action="phys-answer-open" data-id="' + esc(it.id) + '" data-qno="' + esc(String(qno || '')) + '">✍️ 答题区</button>' +
-        '</div><div class="bw-sidebody">' + (rTab === 'ms' ? physMSHTML(it) : '<p class="muted">点上面的「Mark Scheme」看答案，或点「答题区」开始作答。</p>') + '</div></aside>';
+        '</div><div class="bw-sidebody"><p class="muted">点上面的「Mark Scheme」看答案，或点「答题区」开始作答。</p></div></aside>';
     }
     h += '</div></div>';
     return h;
@@ -1329,7 +1329,7 @@ function renderMathText(text) {
   }
 
   function closePhysAnswerModal() { var m = $('#phys-answer-modal'); if (m) m.classList.add('hidden'); document.body.style.overflow = ''; document.body.classList.remove('phys-modal-open'); }
-  function openPhysAnswerModal(itId, qno) {
+  function openPhysAnswerModal(itId, qno, mode) {
     var it = byId(state.items || [], 'id', itId); if (!it) return;
     var modal = $('#phys-answer-modal'); if (!modal) return;
     var left = $('#phys-answer-left'), right = $('#phys-answer-right'), title = $('#phys-answer-title');
@@ -1337,10 +1337,12 @@ function renderMathText(text) {
     var stem = it.question || '';
     if (isMCQ && it.mcqStem) stem = it.mcqStem;
     var parts = isMCQ ? [] : questionParts(it.question);
-    if (title) title.textContent = 'Question ' + (qno || '') + ' · 答题区';
+    var __isMs = (mode === 'ms');
+    if (title) title.textContent = 'Question ' + (qno || '') + ' · ' + (__isMs ? 'Mark Scheme' : '答题区');
     left.innerHTML = '<div class="bw-metarow"><span class="bw-tagtype">' + esc(it.questionType || '大题') + '</span><span class="bw-diff">' + physDifficulty(it) + ' ' + physDots(it.difficulty) + '</span></div>' +
       '<div class="bw-stem">' + renderMathText(stem) + '</div>' + thumbsHTML(it);
-    right.innerHTML = '<h3 class="pmodal-h3">✍️ 答题区</h3>' + physAnswerHTML(it, parts);
+    if (__isMs) right.innerHTML = '<h3 class="pmodal-h3">📄 Mark Scheme</h3>' + physMSHTML(it);
+    else right.innerHTML = '<h3 class="pmodal-h3">✍️ 答题区</h3>' + physAnswerHTML(it, parts);
     try { hydrateImages(left); } catch (e) {}
     modal.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
@@ -5054,6 +5056,7 @@ function renderMathText(text) {
       }
       if (action === 'phys-submit') { physSubmit(el.getAttribute('data-id') || state.browse.qid); return; }
       if (action === 'phys-answer-open') { openPhysAnswerModal(el.getAttribute('data-id') || state.browse.qid, el.getAttribute('data-qno')); return; }
+      if (action === 'phys-ms-open') { openPhysAnswerModal(el.getAttribute('data-id') || state.browse.qid, el.getAttribute('data-qno'), 'ms'); return; }
       if (action === 'phys-answer-close') { closePhysAnswerModal(); return; }
       if (action === 'phys-formula') { var __bid = el.getAttribute('data-id'), __bpart = el.getAttribute('data-part') || 'main'; var __blank = document.querySelector('.bw-blank[data-item="' + __bid + '"][data-part="' + __bpart + '"]'); if (__blank) physInsertFormula(__blank); return; }
       if (action === 'toggle-user-menu') { var __m = $('#user-menu'); if (__m) __m.classList.toggle('hidden'); return; }
