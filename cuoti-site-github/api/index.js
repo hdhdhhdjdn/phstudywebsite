@@ -822,6 +822,23 @@ async function callTranscribeAPI(cfg, item, imageMap) {
 const IMAGE_ID_RE = /^[A-Za-z0-9_-]{3,80}$/;
 const REGISTER_CODE = String(process.env.REGISTER_CODE || '').trim();
 
+function clientIpOf(req) {
+  var h = req.headers || {};
+  var xff = String(h['x-forwarded-for'] || '');
+  var ip = xff.split(',')[0].trim();
+  if (!ip) ip = String(h['x-real-ip'] || '');
+  if (!ip) ip = (req.socket && req.socket.remoteAddress) || 'unknown';
+  return ip.replace(/[^a-fA-F0-9:.\-]/g, '').slice(0, 60) || 'unknown';
+}
+async function hitRateLimit(bucket, ip, limit, windowSec) {
+  var win = Math.floor(Date.now() / (windowSec * 1000));
+  var key = 'cuoti:rl:' + bucket + ':' + ip + ':' + win;
+  var cnt = await redisCmd(['INCR', key]);
+  if (cnt === 1) await redisCmd(['EXPIRE', key, String(windowSec * 2)]);
+  if (cnt > limit) return { retry: windowSec };
+  return null;
+}
+
 module.exports = async function handler(req, res) {
   let url;
   try {
@@ -844,6 +861,20 @@ module.exports = async function handler(req, res) {
   if (pathname.indexOf('/api/') !== 0) {
     return sendText(res, 404, '404 Not Found');
   }
+
+  // ---- 限流防护（Upstash Redis） ----
+  try {
+    var __ip = clientIpOf(req);
+    var __rl = await hitRateLimit('all', __ip, 300, 60);
+    if (!__rl) {
+      if (pathname === '/api/login' || pathname === '/api/register') __rl = await hitRateLimit('auth', __ip, 20, 60);
+      else if (/^\/api\/(grade|answer|tag|outline-tag|detect-figure|detect-figures|solve-part|transcribe|redraw)$/.test(pathname)) __rl = await hitRateLimit('ai', __ip, 120, 60);
+    }
+    if (__rl) {
+      res.setHeader('Retry-After', String(__rl.retry));
+      return sendJSON(res, 429, { error: '请求过于频繁，请稍后再试（rate limited）' });
+    }
+  } catch (e) {}
 
   try {
     const db = normalizeDB(await readDB());
