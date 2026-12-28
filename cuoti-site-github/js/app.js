@@ -1242,6 +1242,32 @@ function renderMathText(text) {
     return h;
   }
 
+  function resolveMcqAnswer(itemId) {
+    var it = byId(state.items || [], 'id', itemId); if (!it || it.answer) return;
+    if (!state.cloud || typeof Cloud === 'undefined' || !Cloud.answer) return;
+    if (it._ansLoading) return;
+    it._ansLoading = true;
+    Cloud.answer(itemId).then(function (res) {
+      it._ansLoading = false;
+      var txt = String((res && res.correctAnswer) || '');
+      var m = txt.match(/(?:答案|answer)[^A-Da-d]{0,12}[（(]?\s*([A-D])\b/i) || txt.match(/^\s*[（(]?([A-D])[.、)）]?(?:\s|$)/) || txt.match(/\b([A-D])\b/);
+      var letter = m ? String(m[1]).toUpperCase() : '';
+      if (letter) {
+        it.answer = letter;
+        it.updatedAt = new Date().toISOString();
+        return DataStore.put('items', it).then(function () {
+          renderBrowse();
+          toast('已生成正确答案：' + letter, 'ok');
+        });
+      }
+      renderBrowse();
+      toast('已生成参考答案，但没识别到选项字母', 'err');
+    }).catch(function (e) {
+      it._ansLoading = false;
+      toast('获取答案失败：' + (e && e.message ? e.message : e), 'err');
+    });
+  }
+
   function physGradeResultHTML(it) {
     var subs = (state.submissions || []).filter(function (s) { return s.questionId === it.id && s.grade; });
     if (!subs.length) return '';
@@ -1285,6 +1311,7 @@ function renderMathText(text) {
       });
       h += '</div>';
       if (chosen && it.answer) h += '<div class="bw-mcq-result">' + (chosen === it.answer ? '✅ 回答正确' : '❌ 回答错误，正确答案是 ' + esc(it.answer)) + '</div>';
+      else if (chosen) h += '<div class="bw-mcq-result">你选了 ' + esc(chosen) + ' · 正在获取正确答案…</div>';
       h += '</div></div>';
       h += '<aside class="bw-side"><div class="bw-sidebtns"><button class="bw-sidebtn" data-action="phys-ms-open" data-id="' + esc(it.id) + '" data-qno="' + esc(String(qno || '')) + '">📄 Mark Scheme</button></div><div class="bw-sidebody"><p class="muted">点上面的「Mark Scheme」看答案。</p></div></aside>';
     } else {
@@ -5071,9 +5098,14 @@ function renderMathText(text) {
         renderBrowse(); return;
       }
       if (action === 'phys-choose') {
+        var __cid = el.getAttribute('data-id') || state.browse.qid;
+        var __ckey = el.getAttribute('data-key');
         state.physChosen = state.physChosen || {};
-        state.physChosen[el.getAttribute('data-id') || state.browse.qid] = el.getAttribute('data-key');
-        renderBrowse(); return;
+        state.physChosen[__cid] = __ckey;
+        renderBrowse();
+        var __cit = byId(state.items || [], 'id', __cid);
+        if (__cit && !__cit.answer) resolveMcqAnswer(__cid);
+        return;
       }
       if (action === 'phys-submit') { physSubmit(el.getAttribute('data-id') || state.browse.qid); return; }
       if (action === 'phys-answer-open') { openPhysAnswerModal(el.getAttribute('data-id') || state.browse.qid, el.getAttribute('data-qno')); return; }
