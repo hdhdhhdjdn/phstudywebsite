@@ -1242,6 +1242,25 @@ function renderMathText(text) {
     return h;
   }
 
+  function physGradeResultHTML(it) {
+    var subs = (state.submissions || []).filter(function (s) { return s.questionId === it.id && s.grade; });
+    if (!subs.length) return '';
+    subs.sort(function (a, b) { return String(b.createdAt || '').localeCompare(String(a.createdAt || '')); });
+    var g = subs[0].grade || {};
+    var h = '<div class="phys-grade-result"><h3 class="pmodal-h3">📝 AI 批改结果</h3>';
+    if (typeof g.score === 'number') h += '<div class="phys-grade-score"><b>得分：' + g.score + ' / ' + (g.fullMarks || '?') + '</b></div>';
+    if (g.comment) h += '<div class="phys-grade-comment">' + renderMathText(g.comment) + '</div>';
+    if ((g.points || []).length) {
+      h += '<div class="ms-view">' + g.points.map(function (pt2) {
+        var ok = pt2.awarded >= pt2.max;
+        return '<div class="ms-view-item' + (ok ? '' : ' missed') + '">' + (ok ? '✓ ' : '✗ ') + renderMathText(pt2.point) + '（' + pt2.awarded + '/' + pt2.max + '）' + (pt2.comment ? ' —— ' + renderMathText(pt2.comment) : '') + '</div>';
+      }).join('') + '</div>';
+    }
+    if (g.standardAnswer) h += '<details class="phys-grade-ans"><summary>参考答案</summary>' + renderMathText(g.standardAnswer) + '</details>';
+    h += '</div>';
+    return h;
+  }
+
   function physQuestionBlock(it, qno, rTab) {
     var isMCQ = it.questionType === '选择题';
     var stem = it.question || '';
@@ -1337,12 +1356,13 @@ function renderMathText(text) {
     var stem = it.question || '';
     if (isMCQ && it.mcqStem) stem = it.mcqStem;
     var parts = isMCQ ? [] : questionParts(it.question);
+    state.physModal = { id: itId, qno: qno || '', mode: mode || 'answer' };
     var __isMs = (mode === 'ms');
     if (title) title.textContent = 'Question ' + (qno || '') + ' · ' + (__isMs ? 'Mark Scheme' : '答题区');
     left.innerHTML = '<div class="bw-metarow"><span class="bw-tagtype">' + esc(it.questionType || '大题') + '</span><span class="bw-diff">' + physDifficulty(it) + ' ' + physDots(it.difficulty) + '</span></div>' +
       '<div class="bw-stem">' + renderMathText(stem) + '</div>' + thumbsHTML(it);
     if (__isMs) right.innerHTML = '<h3 class="pmodal-h3">📄 Mark Scheme</h3>' + physMSHTML(it);
-    else right.innerHTML = '<h3 class="pmodal-h3">✍️ 答题区</h3>' + physAnswerHTML(it, parts);
+    else right.innerHTML = '<h3 class="pmodal-h3">✍️ 答题区</h3>' + physAnswerHTML(it, parts) + physGradeResultHTML(it);
     try { hydrateImages(left); } catch (e) {}
     modal.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
@@ -4298,6 +4318,7 @@ function renderMathText(text) {
       if (qid) openAnswerBox(qid);
       toast('批改完成，结果已显示', 'ok');
       renderCurrent();
+      try { if (state.physModal && state.physModal.id === qid) openPhysAnswerModal(state.physModal.id, state.physModal.qno, state.physModal.mode); } catch (e) {}
     }).catch(function (e) {
       toast('批改失败：' + (e && e.message ? e.message : e), 'err');
     });

@@ -1067,3 +1067,9 @@ body.phys-modal-open .pmodal-left { padding-bottom: 20px; }
 #modal-editor.simple-upload .e-upload-field > span { font-size: 16px; font-weight: 700; }
 
 .doc-upload-row { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #d7dee8; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.phys-grade-result { margin-top: 16px; padding-top: 12px; border-top: 2px solid #e3e9f2; }
+.phys-grade-score { font-size: 18px; margin-bottom: 6px; }
+.phys-grade-comment { margin: 6px 0; line-height: 1.6; }
+.phys-grade-ans { margin-top: 8px; }
+.phys-grade-ans summary { cursor: pointer; font-weight: 700; }
